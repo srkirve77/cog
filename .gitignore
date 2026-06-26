@@ -25,9 +25,21 @@ vendor/
 *.test
 *.prof
 
-# Cog local
+# Cog local (sessions, auth.json, config)
 .cog/
 
 # Project config (user-specific)
 .cog.yaml
 !cog.yaml  # keep the template in repo
+
+# Secrets / API keys
+.env
+.env.*
+*.pem
+*.key
+*.cert
+*.secret
+credentials*
+secrets*
+
+pi-session*
