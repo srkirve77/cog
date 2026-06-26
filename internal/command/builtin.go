@@ -4,7 +4,21 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/shubhamkirve/cog/internal/config"
+	"github.com/shubhamkirve/cog/internal/llm"
+	"github.com/shubhamkirve/cog/internal/session"
 )
+
+// AgentRef provides agent access for commands that need it.
+type Agent interface {
+	ResetSession()
+	Session() *session.Session
+	Provider() llm.Provider
+	SetModel(model string)
+}
+
+var AgentRef Agent
 
 // RegisterBuiltin registers all built-in commands.
 func RegisterBuiltin(reg *Registry) error {
@@ -16,12 +30,12 @@ func RegisterBuiltin(reg *Registry) error {
 		},
 		{
 			Name:        "model",
-			Description: "Switch the active model",
+			Description: "Switch the active model: /model <name>",
 			Handler:     modelCmd,
 		},
 		{
 			Name:        "clear",
-			Description: "Clear the conversation",
+			Description: "Clear the conversation and start fresh",
 			Handler:     clearCmd,
 		},
 		{
@@ -36,8 +50,28 @@ func RegisterBuiltin(reg *Registry) error {
 		},
 		{
 			Name:        "session",
-			Description: "Show session info",
+			Description: "Show session info (id, messages, tokens)",
 			Handler:     sessionCmd,
+		},
+		{
+			Name:        "login",
+			Description: "Connect to a provider: /login <provider> or /login for list",
+			Handler:     loginCmd,
+		},
+		{
+			Name:        "logout",
+			Description: "Remove stored API key: /logout <provider>",
+			Handler:     logoutCmd,
+		},
+		{
+			Name:        "fork",
+			Description: "Create a new session from the current point",
+			Handler:     forkCmd,
+		},
+		{
+			Name:        "compact",
+			Description: "Manually compact the session context",
+			Handler:     compactCmd,
 		},
 	}
 
@@ -56,19 +90,56 @@ func helpCmd(reg *Registry) func(ctx context.Context, args string) (string, erro
 		for _, cmd := range reg.List() {
 			fmt.Fprintf(&b, "  /%-15s %s\n", cmd.Name, cmd.Description)
 		}
+		b.WriteString("\nTips:\n")
+		b.WriteString("  !command    Run a shell command\n")
+		b.WriteString("  !!command   Run command and send result to agent\n")
+		b.WriteString("  @file       Reference a file\n")
+		b.WriteString("  Tab         Auto-complete @file paths\n")
 		return b.String(), nil
 	}
 }
 
 func modelCmd(ctx context.Context, args string) (string, error) {
-	if args == "" {
-		return "Usage: /model <model-name> (e.g., /model claude-sonnet-4-20250514)", nil
+	if args != "" {
+		if AgentRef != nil {
+			AgentRef.SetModel(args)
+		}
+		return fmt.Sprintf("✓ Switched to model: %s", args), nil
 	}
-	return fmt.Sprintf("Model switched to: %s (handled by agent)", args), nil
+
+	// /model with no args — fetch live models from the current provider
+	if AgentRef != nil {
+		provider := AgentRef.Provider()
+		if provider != nil {
+			models, err := provider.Models(ctx)
+			if err == nil && len(models) > 0 {
+				var b strings.Builder
+				b.WriteString(fmt.Sprintf("Available models for %s:\n\n", provider.Name()))
+				for _, m := range models {
+					name := m.Name
+					if name == "" {
+						name = m.ID
+					}
+					b.WriteString(fmt.Sprintf("  %-45s %s\n", m.ID, name))
+				}
+				b.WriteString("\nUsage: /model <model-name>\n")
+				return b.String(), nil
+			}
+			if err != nil {
+				return fmt.Sprintf("Could not fetch models: %v\n\nMake sure your provider is configured correctly with /login.", err), nil
+			}
+		}
+	}
+
+	return "No provider configured. Use /login to set up a provider.", nil
 }
 
 func clearCmd(ctx context.Context, args string) (string, error) {
-	return "Conversation cleared (handled by agent)", nil
+	if AgentRef != nil {
+		AgentRef.ResetSession()
+		return "✓ Conversation cleared. Starting fresh.", nil
+	}
+	return "Conversation cleared.", nil
 }
 
 func quitCmd(ctx context.Context, args string) (string, error) {
@@ -76,5 +147,84 @@ func quitCmd(ctx context.Context, args string) (string, error) {
 }
 
 func sessionCmd(ctx context.Context, args string) (string, error) {
-	return "Session info (handled by agent)", nil
+	if AgentRef != nil {
+		s := AgentRef.Session()
+		entries := s.GetEntries()
+		return fmt.Sprintf("Session ID: %s\nModel: %s\nMessages: %d\nFile: %s\n",
+			s.ID, s.Model, len(entries), s.FilePath), nil
+	}
+	return "Session info not available.", nil
+}
+
+// loginCmd shows provider info. In interactive mode, the model intercepts /login
+// before dispatch and handles the multi-step flow. Here we show the list + hints
+// for use in print mode or as a fallback.
+func loginCmd(ctx context.Context, args string) (string, error) {
+	providers := config.KnownProviders()
+
+	var b strings.Builder
+
+	if args == "" {
+		b.WriteString("Available providers:\n\n")
+		for i, p := range providers {
+			b.WriteString(fmt.Sprintf("  %d. %-12s %s\n", i+1, p.Name, p.Description))
+			if p.EnvVar != "" {
+				b.WriteString(fmt.Sprintf("     Env: %s\n", p.EnvVar))
+			}
+		}
+		b.WriteString("\nExamples:\n")
+		b.WriteString("  /login anthropic   (then paste your API key)\n")
+		b.WriteString("  /login copilot     (uses gh CLI auth)\n")
+		b.WriteString("  /login ollama      (local, no API key needed)\n")
+		return b.String(), nil
+	}
+
+	// /login <provider> — try to find and store
+	for _, p := range providers {
+		if strings.EqualFold(p.Name, args) {
+			if p.Name == "copilot" {
+				if err := config.StoreAPIKey("copilot", "gh_cli"); err != nil {
+					return "", fmt.Errorf("store auth: %w", err)
+				}
+				return "✓ GitHub Copilot configured. Make sure `gh` is authenticated (`gh auth login`).", nil
+			}
+			if p.Name == "ollama" {
+				if err := config.StoreAPIKey("ollama", "local"); err != nil {
+					return "", fmt.Errorf("store auth: %w", err)
+				}
+				return "✓ Ollama configured. Make sure ollama is running on localhost:11434.", nil
+			}
+			return fmt.Sprintf("In interactive mode, type /login %s to enter your API key. Or set %s.",
+				p.Name, p.EnvVar), nil
+		}
+	}
+
+	return "", fmt.Errorf("unknown provider: %s. Use /login to see the list.", args)
+}
+
+func logoutCmd(ctx context.Context, args string) (string, error) {
+	if args == "" {
+		providers, err := config.ListStoredProviders()
+		if err != nil {
+			return "", fmt.Errorf("list providers: %w", err)
+		}
+		if len(providers) == 0 {
+			return "No stored credentials found.", nil
+		}
+		return fmt.Sprintf("Stored providers: %s\nUse /logout <provider> to remove.", strings.Join(providers, ", ")), nil
+	}
+
+	args = strings.ToLower(args)
+	if err := config.RemoveAPIKey(args); err != nil {
+		return "", fmt.Errorf("remove auth: %w", err)
+	}
+	return fmt.Sprintf("✓ Removed stored key for %s", args), nil
+}
+
+func forkCmd(ctx context.Context, args string) (string, error) {
+	return "Fork not yet implemented.", nil
+}
+
+func compactCmd(ctx context.Context, args string) (string, error) {
+	return "Compact not yet implemented.", nil
 }

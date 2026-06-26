@@ -16,35 +16,94 @@ type OpenAIProvider struct {
 	apiKey  string
 	baseURL string
 	model   string
+	name    string
 }
 
 // NewOpenAIProvider creates a new OpenAI provider.
-func NewOpenAIProvider(apiKey string, baseURL string, model string) *OpenAIProvider {
+// name is the provider name (e.g. "xai", "groq", "opencode-zen").
+func NewOpenAIProvider(apiKey string, baseURL string, model string, name ...string) *OpenAIProvider {
 	config := openai.DefaultConfig(apiKey)
 	if baseURL != "" {
 		config.BaseURL = baseURL
 	}
 	client := openai.NewClientWithConfig(config)
+	providerName := "openai"
+	if len(name) > 0 && name[0] != "" {
+		providerName = name[0]
+	}
 	return &OpenAIProvider{
 		client:  client,
 		apiKey:  apiKey,
 		baseURL: baseURL,
 		model:   model,
+		name:    providerName,
 	}
 }
 
-func (p *OpenAIProvider) Name() string { return "openai" }
+func (p *OpenAIProvider) Name() string { return p.name }
+
+// knownModels returns a list of known models for providers that may not
+// support the /models API endpoint.
+func knownModels(provider string) []ModelInfo {
+	switch provider {
+	case "opencode-zen":
+		return []ModelInfo{
+			{ID: "claude-sonnet-4", Name: "Claude Sonnet 4", Provider: "opencode-zen"},
+			{ID: "gpt-4o", Name: "GPT-4o", Provider: "opencode-zen"},
+			{ID: "gpt-4.1", Name: "GPT-4.1", Provider: "opencode-zen"},
+			{ID: "deepseek-v4", Name: "DeepSeek V4", Provider: "opencode-zen"},
+			{ID: "deepseek-r1", Name: "DeepSeek R1", Provider: "opencode-zen"},
+			{ID: "o3-mini", Name: "o3 Mini", Provider: "opencode-zen"},
+			{ID: "o4-mini", Name: "o4 Mini", Provider: "opencode-zen"},
+			{ID: "llama-3.3-70b", Name: "Llama 3.3 70B", Provider: "opencode-zen"},
+			{ID: "gemini-2.0-flash", Name: "Gemini 2.0 Flash", Provider: "opencode-zen"},
+		}
+	case "openrouter":
+		return []ModelInfo{
+			{ID: "openrouter/auto", Name: "OpenRouter Auto", Provider: "openrouter"},
+		}
+	case "ollama":
+		return []ModelInfo{
+			{ID: "llama3.2", Name: "Llama 3.2", Provider: "ollama"},
+			{ID: "llama3.1", Name: "Llama 3.1", Provider: "ollama"},
+			{ID: "mistral", Name: "Mistral", Provider: "ollama"},
+			{ID: "codellama", Name: "CodeLlama", Provider: "ollama"},
+		}
+	case "xai":
+		return []ModelInfo{
+			{ID: "grok-2", Name: "Grok 2", Provider: "xai"},
+			{ID: "grok-3", Name: "Grok 3", Provider: "xai"},
+		}
+	case "groq":
+		return []ModelInfo{
+			{ID: "llama-3.3-70b-versatile", Name: "Llama 3.3 70B", Provider: "groq"},
+			{ID: "deepseek-r1-distill-llama-70b", Name: "DeepSeek R1 Llama 70B", Provider: "groq"},
+		}
+	default:
+		return nil
+	}
+}
 
 func (p *OpenAIProvider) Models(ctx context.Context) ([]ModelInfo, error) {
 	models, err := p.client.ListModels(ctx)
 	if err != nil {
+		// Fallback to known models if the API doesn't support listing
+		if known := knownModels(p.name); known != nil {
+			return known, nil
+		}
 		return nil, fmt.Errorf("list models: %w", err)
+	}
+	if len(models.Models) == 0 {
+		if known := knownModels(p.name); known != nil {
+			return known, nil
+		}
 	}
 	result := make([]ModelInfo, 0, len(models.Models))
 	for _, m := range models.Models {
 		result = append(result, ModelInfo{
 			ID:       m.ID,
-			Provider: "openai",
+			Provider: p.name,
+			Name:     m.ID,
 		})
 	}
 	return result, nil

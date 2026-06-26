@@ -4,7 +4,7 @@ import "github.com/spf13/cobra"
 
 // BindFlags binds CLI flags to a cobra command for config overrides.
 func BindFlags(cmd *cobra.Command) {
-	cmd.Flags().String("provider", "", "LLM provider (anthropic, openai, google, xai, openrouter)")
+	cmd.Flags().String("provider", "", "LLM provider (anthropic, openai, xai, groq, openrouter, ollama, copilot, opencode-zen)")
 	cmd.Flags().String("model", "", "Model identifier")
 	cmd.Flags().String("thinking", "", "Thinking level (off, low, medium, high)")
 	cmd.Flags().String("api-key", "", "API key (overrides env var and config)")

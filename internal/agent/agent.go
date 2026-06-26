@@ -73,6 +73,10 @@ func (a *Agent) Run(ctx context.Context, prompt string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	if a.provider == nil {
+		return "", fmt.Errorf("no LLM provider configured: set an API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, etc.)")
+	}
+
 	// Add user message to session
 	a.session.AddEntry(session.Entry{
 		Type:    session.EntryUser,
@@ -192,6 +196,10 @@ func (a *Agent) Run(ctx context.Context, prompt string) (string, error) {
 func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+
+	if a.provider == nil {
+		return "", fmt.Errorf("no LLM provider configured: set an API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, etc.)")
+	}
 
 	a.session.AddEntry(session.Entry{
 		Type:    session.EntryUser,
@@ -319,9 +327,29 @@ func (a *Agent) Session() *session.Session {
 	return a.session
 }
 
+// Provider returns the LLM provider used by this agent.
+func (a *Agent) Provider() llm.Provider {
+	return a.provider
+}
+
+// SetModel updates the model in the agent's config. Takes effect immediately.
+func (a *Agent) SetModel(model string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cfg.Model = model
+	a.session.Model = model
+}
+
 // Save persists the session to disk.
 func (a *Agent) Save() error {
 	return a.manager.Save(a.session)
+}
+
+// ResetSession creates a fresh session, keeping the same model and provider.
+func (a *Agent) ResetSession() {
+	old := a.session
+	a.session = a.manager.Create(old.Model, old.Provider, "")
+	a.InitSystem()
 }
 
 func (a *Agent) onError(err error) {

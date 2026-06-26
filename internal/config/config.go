@@ -134,6 +134,11 @@ func (c *Config) ResolveAPIKey(provider string) string {
 		return os.Getenv("GROQ_API_KEY")
 	case "xai":
 		return os.Getenv("XAI_API_KEY")
+	case "copilot":
+		// Copilot can auth via gh CLI — env var is optional
+		return os.Getenv("GITHUB_COPILOT_API_KEY")
+	case "opencode-zen":
+		return os.Getenv("OPENCODE_API_KEY")
 	default:
 		return os.Getenv(fmt.Sprintf("%s_API_KEY", provider))
 	}

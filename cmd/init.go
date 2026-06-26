@@ -28,7 +28,7 @@ This file is used for project-level configuration overrides.`,
 		content := `# cog project configuration
 # See ~/.cog/config.yaml for global defaults
 
-provider: anthropic
+provider: anthropic   # anthropic, openai, copilot, xai, groq, openrouter, ollama
 model: claude-sonnet-4-20250514
 thinking: medium
 

@@ -44,12 +44,6 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Provider
-	provider, err := createProvider()
-	if err != nil {
-		return fmt.Errorf("create provider: %w", err)
-	}
-
 	// Session manager
 	sessionDir := cfg.Session.Dir
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
@@ -59,10 +53,8 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 
 	// Session creation / resume
 	var sess *session.Session
-
 	switch {
 	case resumeSess:
-		// List sessions for the user (we'll let the TUI handle selection later)
 		sessions, err := sessMgr.List()
 		if err != nil {
 			return fmt.Errorf("list sessions: %w", err)
@@ -71,7 +63,6 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 			fmt.Println("No previous sessions found. Starting fresh.")
 			sess = sessMgr.Create(cfg.Model, cfg.Provider, "")
 		} else {
-			// Use the most recent session
 			loaded, err := sessMgr.Load(sessions[0].ID)
 			if err != nil {
 				slog.Warn("load session", "id", sessions[0].ID, "err", err)
@@ -81,7 +72,6 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 				slog.Info("resumed session", "id", sess.ID, "entries", len(sess.GetEntries()))
 			}
 		}
-
 	case continueSess:
 		loaded, err := sessMgr.MostRecent()
 		if err != nil {
@@ -91,7 +81,6 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 			sess = loaded
 			slog.Info("continuing session", "id", sess.ID, "entries", len(sess.GetEntries()))
 		}
-
 	default:
 		sess = sessMgr.Create(cfg.Model, cfg.Provider, "")
 	}
@@ -100,6 +89,22 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 	cmdReg := command.NewRegistry()
 	if err := command.RegisterBuiltin(cmdReg); err != nil {
 		return fmt.Errorf("register commands: %w", err)
+	}
+
+	// Provider (non-blocking in interactive mode — TUI shows setup message if missing)
+	provider, providerErr := createProvider()
+	if providerErr != nil {
+		slog.Debug("provider not configured", "err", providerErr)
+		// Auto-fallback: try GitHub Copilot when primary provider is unavailable
+		if copilotProvider, cpErr := llm.NewCopilotProvider("", cfg.Model); cpErr == nil {
+			slog.Info("falling back to GitHub Copilot — set " + cfg.Provider + " API key to use that provider instead")
+			provider = copilotProvider
+			providerErr = nil
+			cfg.Provider = "copilot"
+			if cfg.Model == "claude-sonnet-4-20250514" || cfg.Model == "" {
+				cfg.Model = "gpt-4o-copilot"
+			}
+		}
 	}
 
 	// Agent
@@ -117,12 +122,15 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 	}
 	defer pluginMgr.ShutdownAll()
 
-	// If prompt provided, run in print mode
+	// Print mode needs a working provider
 	if prompt != "" {
+		if providerErr != nil {
+			return fmt.Errorf("provider: %w", providerErr)
+		}
 		return runPrintMode(cfg, provider, toolReg, sess, sessMgr, cmdReg, prompt)
 	}
 
-	return ui.StartInteractive(ag, cfg)
+	return ui.StartInteractive(ag, cfg, cmdReg, providerErr)
 }
 
 func registerBuiltinTools(reg *tool.Registry) error {
@@ -144,25 +152,44 @@ func registerBuiltinTools(reg *tool.Registry) error {
 }
 
 func createProvider() (llm.Provider, error) {
-	apiKey := cfg.ResolveAPIKey(cfg.Provider)
-	if apiKey == "" {
-		return nil, fmt.Errorf("no API key found for provider %q (set %s_API_KEY env var)", cfg.Provider, cfg.Provider)
-	}
+	apiKey := cfg.ResolveAPIKeyWithAuth(cfg.Provider)
 
 	switch cfg.Provider {
 	case "anthropic":
+		if apiKey == "" {
+			return nil, fmt.Errorf("no API key for anthropic (set ANTHROPIC_API_KEY)")
+		}
 		return llm.NewAnthropicProvider(apiKey, cfg.Model, cfg.Thinking), nil
 	case "openai":
-		return llm.NewOpenAIProvider(apiKey, "", cfg.Model), nil
+		if apiKey == "" {
+			return nil, fmt.Errorf("no API key for openai (set OPENAI_API_KEY)")
+		}
+		return llm.NewOpenAIProvider(apiKey, "", cfg.Model, "openai"), nil
 	case "xai":
-		return llm.NewOpenAIProvider(apiKey, "https://api.x.ai/v1", cfg.Model), nil
+		if apiKey == "" {
+			return nil, fmt.Errorf("no API key for xai (set XAI_API_KEY)")
+		}
+		return llm.NewOpenAIProvider(apiKey, "https://api.x.ai/v1", cfg.Model, "xai"), nil
 	case "groq":
-		return llm.NewOpenAIProvider(apiKey, "https://api.groq.com/openai/v1", cfg.Model), nil
+		if apiKey == "" {
+			return nil, fmt.Errorf("no API key for groq (set GROQ_API_KEY)")
+		}
+		return llm.NewOpenAIProvider(apiKey, "https://api.groq.com/openai/v1", cfg.Model, "groq"), nil
 	case "openrouter":
-		return llm.NewOpenAIProvider(apiKey, "https://openrouter.ai/api/v1", cfg.Model), nil
+		if apiKey == "" {
+			return nil, fmt.Errorf("no API key for openrouter (set OPENROUTER_API_KEY)")
+		}
+		return llm.NewOpenAIProvider(apiKey, "https://openrouter.ai/api/v1", cfg.Model, "openrouter"), nil
 	case "ollama":
-		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", cfg.Model), nil
+		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", cfg.Model, "ollama"), nil
+	case "copilot":
+		return llm.NewCopilotProvider(apiKey, cfg.Model)
+	case "opencode-zen":
+		if apiKey == "" {
+			return nil, fmt.Errorf("no API key for opencode-zen (set OPENCODE_API_KEY)")
+		}
+		return llm.NewOpenAIProvider(apiKey, "https://opencode.ai/zen/v1", cfg.Model, "opencode-zen"), nil
 	default:
-		return nil, fmt.Errorf("unsupported provider: %s", cfg.Provider)
+		return nil, fmt.Errorf("unsupported provider: %s (supported: anthropic, openai, xai, groq, openrouter, ollama, copilot, opencode-zen)", cfg.Provider)
 	}
 }

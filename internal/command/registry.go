@@ -4,6 +4,7 @@ package command
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -81,4 +82,52 @@ func (r *Registry) List() []*Command {
 		cmds = append(cmds, c)
 	}
 	return cmds
+}
+
+// ListNames returns all registered command names sorted alphabetically.
+func (r *Registry) ListNames() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.cmds))
+	for name := range r.cmds {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Suggest returns commands that start with the given prefix.
+func (r *Registry) Suggest(prefix string) []string {
+	if prefix == "" {
+		return r.ListNames()
+	}
+	prefix = strings.ToLower(prefix)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var matches []string
+	for name := range r.cmds {
+		if strings.HasPrefix(name, prefix) {
+			matches = append(matches, name)
+		}
+	}
+	sort.Strings(matches)
+	return matches
+}
+
+// SuggestWithDescriptions returns up to maxCount commands matching the prefix,
+// each formatted as "/name  description".
+func (r *Registry) SuggestWithDescriptions(prefix string, maxCount int) []string {
+	names := r.Suggest(prefix)
+	if len(names) > maxCount {
+		names = names[:maxCount]
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	suggestions := make([]string, 0, len(names))
+	for _, n := range names {
+		if cmd, ok := r.cmds[n]; ok {
+			suggestions = append(suggestions, fmt.Sprintf("/%-12s %s", cmd.Name, cmd.Description))
+		}
+	}
+	return suggestions
 }
