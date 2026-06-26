@@ -1,0 +1,34 @@
+# cog project-level configuration
+# Overrides: CLI flags > .cog.yaml > ~/.cog/config.yaml
+
+provider: anthropic
+model: claude-sonnet-4-20250514
+thinking: medium
+
+# API keys — prefer environment variables (ANTHROPIC_API_KEY, OPENAI_API_KEY, etc.)
+# Uncomment to set here (supports $ENV_VAR expansion):
+# api_key: ${ANTHROPIC_API_KEY}
+
+# Built-in tools to expose to the agent
+tools:
+  - read
+  - write
+  - edit
+  - bash
+  - grep
+  - find
+  - ls
+
+# Plugin directories
+plugins:
+  - ~/.cog/plugins
+  - .cog/plugins
+
+# Theme
+theme: dark
+
+# Session settings
+session:
+  dir: ~/.cog/sessions
+  auto_compact: true
+  compact_threshold: 0.85

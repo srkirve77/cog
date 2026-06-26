@@ -1,0 +1,33 @@
+# Binaries
+/cog
+/cog.exe
+/cog.test
+/cog.test.exe
+
+# Build output
+/build/
+/dist/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Go
+vendor/
+*.out
+*.test
+*.prof
+
+# Cog local
+.cog/
+
+# Project config (user-specific)
+.cog.yaml
+!cog.yaml  # keep the template in repo

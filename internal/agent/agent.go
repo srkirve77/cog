@@ -1,0 +1,331 @@
+// Package agent implements the core agent loop: send messages, receive responses, dispatch tool calls.
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sync"
+
+	"github.com/shubhamkirve/cog/internal/command"
+	"github.com/shubhamkirve/cog/internal/config"
+	projectctx "github.com/shubhamkirve/cog/internal/context"
+	"github.com/shubhamkirve/cog/internal/llm"
+	"github.com/shubhamkirve/cog/internal/session"
+	"github.com/shubhamkirve/cog/internal/tool"
+)
+
+// Agent manages the conversation loop with the LLM.
+type Agent struct {
+	cfg       *config.Config
+	provider  llm.Provider
+	tools     *tool.Registry
+	session   *session.Session
+	manager   *session.Manager
+	cmdReg    *command.Registry
+	ctxLoader *projectctx.Loader
+	system    string
+
+	mu sync.Mutex
+
+	// Callbacks for UI updates
+	OnStream  func(event llm.StreamEvent)
+	OnMessage func(role string, content string)
+	OnToolUse func(toolCallID, name string, input json.RawMessage)
+	OnToolResult func(toolCallID string, result *tool.Result, err error)
+	OnDone    func(usage llm.Usage)
+	OnError   func(err error)
+}
+
+// New creates a new agent with the given configuration.
+func New(cfg *config.Config, provider llm.Provider, toolReg *tool.Registry, sess *session.Session, mgr *session.Manager, cmdReg *command.Registry) *Agent {
+	return &Agent{
+		cfg:       cfg,
+		provider:  provider,
+		tools:     toolReg,
+		session:   sess,
+		manager:   mgr,
+		cmdReg:    cmdReg,
+		ctxLoader: projectctx.NewLoader(),
+		system:    "",
+	}
+}
+
+// InitSystem builds the system prompt from context files.
+func (a *Agent) InitSystem() error {
+	ctxContent, err := a.ctxLoader.Load()
+	if err != nil {
+		slog.Warn("load context", "err", err)
+	}
+	a.system = projectctx.SystemPrompt(ctxContent)
+	return nil
+}
+
+// System returns the current system prompt.
+func (a *Agent) System() string {
+	return a.system
+}
+
+// Run executes the agent loop for a single prompt.
+// It sends the prompt + history to the LLM, processes tool calls, and returns the final response.
+func (a *Agent) Run(ctx context.Context, prompt string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	// Add user message to session
+	a.session.AddEntry(session.Entry{
+		Type:    session.EntryUser,
+		Role:    llm.RoleUser,
+		Content: prompt,
+	})
+
+	// Main loop
+	maxTurns := 50
+	for turn := 0; turn < maxTurns; turn++ {
+		// Build request
+		messages, err := a.session.ToMessages()
+		if err != nil {
+			return "", fmt.Errorf("build messages: %w", err)
+		}
+
+		req := &llm.ChatRequest{
+			Model:     a.cfg.Model,
+			Messages:  messages,
+			Tools:     a.tools.Specs(),
+			Thinking:  a.cfg.Thinking,
+			MaxTokens: 8192,
+			System:    a.system,
+		}
+
+		slog.Debug("agent turn", "turn", turn, "tools", len(req.Tools))
+
+		// Send to LLM
+		resp, err := a.provider.Chat(ctx, req)
+		if err != nil {
+			a.onError(err)
+			return "", fmt.Errorf("chat: %w", err)
+		}
+
+		if len(resp.Choices) == 0 {
+			return "", fmt.Errorf("no choices in response")
+		}
+
+		choice := resp.Choices[0]
+
+		// Save assistant message
+		if choice.Message.Content != "" {
+			a.session.AddEntry(session.Entry{
+				Type:    session.EntryAssistant,
+				Role:    llm.RoleAssistant,
+				Content: choice.Message.Content,
+				Metadata: map[string]any{
+					"tokens": resp.Usage.OutputTokens,
+				},
+			})
+		}
+
+		if a.OnMessage != nil {
+			a.OnMessage("assistant", choice.Message.Content)
+		}
+		if a.OnDone != nil {
+			a.OnDone(resp.Usage)
+		}
+
+		// No tool calls → we're done
+		if len(choice.ToolCalls) == 0 {
+			return choice.Message.Content, nil
+		}
+
+		// Process tool calls
+		for _, tc := range choice.ToolCalls {
+			slog.Debug("tool call", "name", tc.Name, "id", tc.ID)
+
+			if a.OnToolUse != nil {
+				a.OnToolUse(tc.ID, tc.Name, tc.Input)
+			}
+
+			// Execute the tool
+			result, err := a.tools.Execute(ctx, tc.Name, tc.Input)
+			if err != nil {
+				errMsg := fmt.Sprintf("Error: %v", err)
+				a.session.AddEntry(session.Entry{
+					Type:       session.EntryToolResult,
+					Role:       llm.RoleTool,
+					Content:    errMsg,
+					ToolCallID: tc.ID,
+					ToolName:   tc.Name,
+				})
+				if a.OnToolResult != nil {
+					a.OnToolResult(tc.ID, nil, err)
+				}
+				continue
+			}
+
+			// Flatten result content to text
+			resultText := ""
+			for _, block := range result.Content {
+				if block.Type == "text" {
+					resultText += block.Text + "\n"
+				}
+			}
+
+			a.session.AddEntry(session.Entry{
+				Type:       session.EntryToolResult,
+				Role:       llm.RoleTool,
+				Content:    resultText,
+				ToolCallID: tc.ID,
+				ToolName:   tc.Name,
+				Metadata:   result.Details,
+			})
+
+			if a.OnToolResult != nil {
+				a.OnToolResult(tc.ID, result, nil)
+			}
+		}
+	}
+
+	return "", fmt.Errorf("agent reached max turns (%d)", maxTurns)
+}
+
+// RunStream executes the agent loop with streaming responses.
+func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.session.AddEntry(session.Entry{
+		Type:    session.EntryUser,
+		Role:    llm.RoleUser,
+		Content: prompt,
+	})
+
+	maxTurns := 50
+	for turn := 0; turn < maxTurns; turn++ {
+		messages, err := a.session.ToMessages()
+		if err != nil {
+			return "", fmt.Errorf("build messages: %w", err)
+		}
+
+		req := &llm.ChatRequest{
+			Model:     a.cfg.Model,
+			Messages:  messages,
+			Tools:     a.tools.Specs(),
+			Thinking:  a.cfg.Thinking,
+			MaxTokens: 8192,
+			System:    a.system,
+		}
+
+		stream, err := a.provider.ChatStream(ctx, req)
+		if err != nil {
+			a.onError(err)
+			return "", fmt.Errorf("chat stream: %w", err)
+		}
+
+		var assistantContent string
+		var toolCalls []llm.ToolCall
+		var finalUsage llm.Usage
+
+		for event := range stream {
+			if a.OnStream != nil {
+				a.OnStream(event)
+			}
+
+			switch event.Type {
+			case "text":
+				assistantContent += event.Content
+			case "tool_use":
+				if event.ToolCall != nil {
+					toolCalls = append(toolCalls, *event.ToolCall)
+				}
+			case "thinking":
+				slog.Debug("thinking", "content", event.Content)
+			case "done":
+				if event.Usage != nil {
+					finalUsage = *event.Usage
+				}
+			case "error":
+				a.onError(fmt.Errorf("%s", event.Error))
+				return "", fmt.Errorf("stream error: %s", event.Error)
+			}
+		}
+
+		// Save assistant message
+		if assistantContent != "" {
+			a.session.AddEntry(session.Entry{
+				Type:    session.EntryAssistant,
+				Role:    llm.RoleAssistant,
+				Content: assistantContent,
+			})
+		}
+
+		if a.OnMessage != nil {
+			a.OnMessage("assistant", assistantContent)
+		}
+		if a.OnDone != nil {
+			a.OnDone(finalUsage)
+		}
+
+		if len(toolCalls) == 0 {
+			return assistantContent, nil
+		}
+
+		for _, tc := range toolCalls {
+			slog.Debug("tool call", "name", tc.Name, "id", tc.ID)
+			if a.OnToolUse != nil {
+				a.OnToolUse(tc.ID, tc.Name, tc.Input)
+			}
+
+			result, err := a.tools.Execute(ctx, tc.Name, tc.Input)
+			if err != nil {
+				errMsg := fmt.Sprintf("Error: %v", err)
+				a.session.AddEntry(session.Entry{
+					Type:       session.EntryToolResult,
+					Content:    errMsg,
+					ToolCallID: tc.ID,
+					ToolName:   tc.Name,
+				})
+				if a.OnToolResult != nil {
+					a.OnToolResult(tc.ID, nil, err)
+				}
+				continue
+			}
+
+			resultText := ""
+			for _, block := range result.Content {
+				if block.Type == "text" {
+					resultText += block.Text + "\n"
+				}
+			}
+
+			a.session.AddEntry(session.Entry{
+				Type:       session.EntryToolResult,
+				Content:    resultText,
+				ToolCallID: tc.ID,
+				ToolName:   tc.Name,
+				Metadata:   result.Details,
+			})
+
+			if a.OnToolResult != nil {
+				a.OnToolResult(tc.ID, result, nil)
+			}
+		}
+	}
+
+	return "", fmt.Errorf("agent reached max turns (%d)", maxTurns)
+}
+
+// Session returns the agent's current session.
+func (a *Agent) Session() *session.Session {
+	return a.session
+}
+
+// Save persists the session to disk.
+func (a *Agent) Save() error {
+	return a.manager.Save(a.session)
+}
+
+func (a *Agent) onError(err error) {
+	if a.OnError != nil {
+		a.OnError(err)
+	}
+}
