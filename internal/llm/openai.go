@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	openai "github.com/sashabaranov/go-openai"
 )
@@ -44,44 +45,70 @@ func (p *OpenAIProvider) Name() string { return p.name }
 
 // knownModels returns a list of known models for providers that may not
 // support the /models API endpoint.
+var knownModelLists = map[string][]ModelInfo{
+	"opencode-zen": {
+		{ID: "claude-sonnet-4", Name: "Claude Sonnet 4", Provider: "opencode-zen"},
+		{ID: "gpt-4o", Name: "GPT-4o", Provider: "opencode-zen"},
+		{ID: "gpt-4.1", Name: "GPT-4.1", Provider: "opencode-zen"},
+		{ID: "deepseek-v4", Name: "DeepSeek V4", Provider: "opencode-zen"},
+		{ID: "deepseek-v4-flash", Name: "DeepSeek V4 Flash", Provider: "opencode-zen"},
+		{ID: "deepseek-v4-flash-free", Name: "DeepSeek V4 Flash Free", Provider: "opencode-zen"},
+		{ID: "deepseek-r1", Name: "DeepSeek R1", Provider: "opencode-zen"},
+		{ID: "o3-mini", Name: "o3 Mini", Provider: "opencode-zen"},
+		{ID: "o4-mini", Name: "o4 Mini", Provider: "opencode-zen"},
+		{ID: "llama-3.3-70b", Name: "Llama 3.3 70B", Provider: "opencode-zen"},
+		{ID: "gemini-2.0-flash", Name: "Gemini 2.0 Flash", Provider: "opencode-zen"},
+		{ID: "big-pickle", Name: "Big Pickle", Provider: "opencode-zen"},
+	},
+	"ollama": {
+		{ID: "llama3.2", Name: "Llama 3.2", Provider: "ollama"},
+		{ID: "llama3.2:1b", Name: "Llama 3.2 1B", Provider: "ollama"},
+		{ID: "llama3.1", Name: "Llama 3.1", Provider: "ollama"},
+		{ID: "llama3.1:8b", Name: "Llama 3.1 8B", Provider: "ollama"},
+		{ID: "qwen2.5-coder:7b", Name: "Qwen 2.5 Coder 7B", Provider: "ollama"},
+		{ID: "qwen2.5-coder:3b", Name: "Qwen 2.5 Coder 3B", Provider: "ollama"},
+		{ID: "qwen2.5:7b", Name: "Qwen 2.5 7B", Provider: "ollama"},
+		{ID: "mistral", Name: "Mistral", Provider: "ollama"},
+		{ID: "codellama", Name: "CodeLlama", Provider: "ollama"},
+		{ID: "deepseek-coder-v2", Name: "DeepSeek Coder V2", Provider: "ollama"},
+		{ID: "deepseek-coder", Name: "DeepSeek Coder", Provider: "ollama"},
+		{ID: "deepseek-r1:7b", Name: "DeepSeek R1 7B", Provider: "ollama"},
+		{ID: "deepseek-r1:8b", Name: "DeepSeek R1 8B", Provider: "ollama"},
+		{ID: "nomic-embed-text", Name: "Nomic Embed Text", Provider: "ollama"},
+		{ID: "phi3:mini", Name: "Phi-3 Mini", Provider: "ollama"},
+		{ID: "phi3:medium", Name: "Phi-3 Medium", Provider: "ollama"},
+		{ID: "gemma2:2b", Name: "Gemma 2 2B", Provider: "ollama"},
+		{ID: "gemma2:9b", Name: "Gemma 2 9B", Provider: "ollama"},
+		{ID: "gemma3:1b", Name: "Gemma 3 1B", Provider: "ollama"},
+		{ID: "llama3.2-vision:11b", Name: "Llama 3.2 Vision 11B", Provider: "ollama"},
+		{ID: "mxbai-embed-large", Name: "MXBai Embed Large", Provider: "ollama"},
+	},
+}
+
+// noToolModels lists models that do not support function/tool calling.
+// Tools are stripped from requests to these models regardless of provider.
+var noToolModels = map[string]bool{
+	// Ollama small/local models
+	"gemma3:1b":            true,
+	"gemma2:2b":            true,
+	"gemma2:9b":            true,
+	"phi3:mini":            true,
+	"phi3:medium":          true,
+	"llama3.2:1b":          true,
+	"llama3.2-vision:11b":  true,
+	"nomic-embed-text":     true,
+	"mxbai-embed-large":    true,
+	"codellama":            true,
+	"mistral":              true,
+	"deepseek-coder":       true,
+	// OpenCode Zen free/fast models without function calling
+	"deepseek-v4-flash-free": true,
+	"deepseek-v4-flash":      true,
+	"big-pickle":             true,
+}
+
 func knownModels(provider string) []ModelInfo {
-	switch provider {
-	case "opencode-zen":
-		return []ModelInfo{
-			{ID: "claude-sonnet-4", Name: "Claude Sonnet 4", Provider: "opencode-zen"},
-			{ID: "gpt-4o", Name: "GPT-4o", Provider: "opencode-zen"},
-			{ID: "gpt-4.1", Name: "GPT-4.1", Provider: "opencode-zen"},
-			{ID: "deepseek-v4", Name: "DeepSeek V4", Provider: "opencode-zen"},
-			{ID: "deepseek-r1", Name: "DeepSeek R1", Provider: "opencode-zen"},
-			{ID: "o3-mini", Name: "o3 Mini", Provider: "opencode-zen"},
-			{ID: "o4-mini", Name: "o4 Mini", Provider: "opencode-zen"},
-			{ID: "llama-3.3-70b", Name: "Llama 3.3 70B", Provider: "opencode-zen"},
-			{ID: "gemini-2.0-flash", Name: "Gemini 2.0 Flash", Provider: "opencode-zen"},
-		}
-	case "openrouter":
-		return []ModelInfo{
-			{ID: "openrouter/auto", Name: "OpenRouter Auto", Provider: "openrouter"},
-		}
-	case "ollama":
-		return []ModelInfo{
-			{ID: "llama3.2", Name: "Llama 3.2", Provider: "ollama"},
-			{ID: "llama3.1", Name: "Llama 3.1", Provider: "ollama"},
-			{ID: "mistral", Name: "Mistral", Provider: "ollama"},
-			{ID: "codellama", Name: "CodeLlama", Provider: "ollama"},
-		}
-	case "xai":
-		return []ModelInfo{
-			{ID: "grok-2", Name: "Grok 2", Provider: "xai"},
-			{ID: "grok-3", Name: "Grok 3", Provider: "xai"},
-		}
-	case "groq":
-		return []ModelInfo{
-			{ID: "llama-3.3-70b-versatile", Name: "Llama 3.3 70B", Provider: "groq"},
-			{ID: "deepseek-r1-distill-llama-70b", Name: "DeepSeek R1 Llama 70B", Provider: "groq"},
-		}
-	default:
-		return nil
-	}
+	return knownModelLists[provider]
 }
 
 func (p *OpenAIProvider) Models(ctx context.Context) ([]ModelInfo, error) {
@@ -112,11 +139,11 @@ func (p *OpenAIProvider) Models(ctx context.Context) ([]ModelInfo, error) {
 func (p *OpenAIProvider) Chat(ctx context.Context, req *ChatRequest) (*CompletionResponse, error) {
 	openAIReq := p.buildRequest(req, false)
 
-	slog.Debug("openai chat", "model", req.Model, "messages", len(req.Messages), "tools", len(req.Tools))
+	slog.Debug(p.name+" chat", "model", openAIReq.Model, "messages", len(req.Messages), "tools", len(req.Tools))
 
 	resp, err := p.client.CreateChatCompletion(ctx, openAIReq)
 	if err != nil {
-		return nil, fmt.Errorf("openai: %w", err)
+		return nil, fmt.Errorf("%s: %w", p.name, err)
 	}
 
 	return p.convertResponse(&resp), nil
@@ -131,7 +158,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest) (<-ch
 
 		stream, err := p.client.CreateChatCompletionStream(ctx, openAIReq)
 		if err != nil {
-			ch <- StreamEvent{Type: "error", Error: err.Error()}
+			ch <- StreamEvent{Type: "error", Error: fmt.Sprintf("%s: %v", p.name, err)}
 			return
 		}
 		defer stream.Close()
@@ -184,8 +211,14 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req *ChatRequest) (<-ch
 }
 
 func (p *OpenAIProvider) buildRequest(req *ChatRequest, stream bool) openai.ChatCompletionRequest {
+	model := req.Model
+	if model == "" {
+		model = p.model
+	}
+	slog.Info(p.name+" sending chat", "model", model, "messages", len(req.Messages), "tools", len(req.Tools), "baseURL", p.baseURL)
+
 	openAIReq := openai.ChatCompletionRequest{
-		Model:       req.Model,
+		Model:       model,
 		MaxTokens:   req.MaxTokens,
 		Temperature: float32(req.Temperature),
 		Stream:      stream,
@@ -218,8 +251,25 @@ func (p *OpenAIProvider) buildRequest(req *ChatRequest, stream bool) openai.Chat
 		}
 	}
 
-	// Convert tools
-	if len(req.Tools) > 0 {
+	// Prepend system prompt if provided and no existing system message
+	if req.System != "" {
+		hasSystem := false
+		for _, m := range openAIReq.Messages {
+			if m.Role == openai.ChatMessageRoleSystem {
+				hasSystem = true
+				break
+			}
+		}
+		if !hasSystem {
+			openAIReq.Messages = append([]openai.ChatCompletionMessage{
+				{Role: openai.ChatMessageRoleSystem, Content: req.System},
+			}, openAIReq.Messages...)
+		}
+	}
+
+	// Convert tools — skip for models that don't support function calling
+	noTool := noToolModels[strings.ToLower(model)]
+	if !noTool && len(req.Tools) > 0 {
 		tools := make([]openai.Tool, 0, len(req.Tools))
 		for _, t := range req.Tools {
 			tools = append(tools, openai.Tool{

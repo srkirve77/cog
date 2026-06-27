@@ -155,41 +155,20 @@ func createProvider() (llm.Provider, error) {
 	apiKey := cfg.ResolveAPIKeyWithAuth(cfg.Provider)
 
 	switch cfg.Provider {
-	case "anthropic":
-		if apiKey == "" {
-			return nil, fmt.Errorf("no API key for anthropic (set ANTHROPIC_API_KEY)")
-		}
-		return llm.NewAnthropicProvider(apiKey, cfg.Model, cfg.Thinking), nil
-	case "openai":
-		if apiKey == "" {
-			return nil, fmt.Errorf("no API key for openai (set OPENAI_API_KEY)")
-		}
-		return llm.NewOpenAIProvider(apiKey, "", cfg.Model, "openai"), nil
-	case "xai":
-		if apiKey == "" {
-			return nil, fmt.Errorf("no API key for xai (set XAI_API_KEY)")
-		}
-		return llm.NewOpenAIProvider(apiKey, "https://api.x.ai/v1", cfg.Model, "xai"), nil
-	case "groq":
-		if apiKey == "" {
-			return nil, fmt.Errorf("no API key for groq (set GROQ_API_KEY)")
-		}
-		return llm.NewOpenAIProvider(apiKey, "https://api.groq.com/openai/v1", cfg.Model, "groq"), nil
-	case "openrouter":
-		if apiKey == "" {
-			return nil, fmt.Errorf("no API key for openrouter (set OPENROUTER_API_KEY)")
-		}
-		return llm.NewOpenAIProvider(apiKey, "https://openrouter.ai/api/v1", cfg.Model, "openrouter"), nil
-	case "ollama":
-		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", cfg.Model, "ollama"), nil
 	case "copilot":
 		return llm.NewCopilotProvider(apiKey, cfg.Model)
+	case "ollama":
+		model := cfg.Model
+		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" {
+			model = "llama3.2"
+		}
+		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama"), nil
 	case "opencode-zen":
 		if apiKey == "" {
 			return nil, fmt.Errorf("no API key for opencode-zen (set OPENCODE_API_KEY)")
 		}
 		return llm.NewOpenAIProvider(apiKey, "https://opencode.ai/zen/v1", cfg.Model, "opencode-zen"), nil
 	default:
-		return nil, fmt.Errorf("unsupported provider: %s (supported: anthropic, openai, xai, groq, openrouter, ollama, copilot, opencode-zen)", cfg.Provider)
+		return nil, fmt.Errorf("unsupported provider: %s (supported: copilot, ollama, opencode-zen)", cfg.Provider)
 	}
 }

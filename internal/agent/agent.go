@@ -332,6 +332,67 @@ func (a *Agent) Provider() llm.Provider {
 	return a.provider
 }
 
+// SetProvider updates the LLM provider used by this agent.
+func (a *Agent) SetProvider(p llm.Provider) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.provider = p
+}
+
+// Providers returns provider instances for all configured providers.
+func (a *Agent) Providers() []llm.Provider {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var providers []llm.Provider
+	seen := map[string]bool{}
+	// Include the current provider first
+	if a.provider != nil {
+		providers = append(providers, a.provider)
+		seen[a.provider.Name()] = true
+	}
+	// If no config, we can't detect other providers
+	if a.cfg == nil {
+		return providers
+	}
+	// Add any other configured providers
+	for _, p := range config.KnownProviders() {
+		if seen[p.Name] {
+			continue
+		}
+		apiKey := a.cfg.ResolveAPIKeyWithAuth(p.Name)
+		if apiKey == "" && p.Name != "ollama" && p.Name != "copilot" {
+			continue
+		}
+		if prov := a.createProviderFor(p.Name, apiKey); prov != nil {
+			providers = append(providers, prov)
+			seen[p.Name] = true
+		}
+	}
+	return providers
+}
+
+// createProviderFor creates a provider instance for the given name and API key.
+func (a *Agent) createProviderFor(name, apiKey string) llm.Provider {
+	switch name {
+	case "ollama":
+		model := a.cfg.Model
+		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" {
+			model = "llama3.2"
+		}
+		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama")
+	case "copilot":
+		p, _ := llm.NewCopilotProvider(apiKey, a.cfg.Model)
+		return p
+	case "opencode-zen":
+		if apiKey == "" {
+			return nil
+		}
+		return llm.NewOpenAIProvider(apiKey, "https://opencode.ai/zen/v1", a.cfg.Model, "opencode-zen")
+	default:
+		return nil
+	}
+}
+
 // SetModel updates the model in the agent's config. Takes effect immediately.
 func (a *Agent) SetModel(model string) {
 	a.mu.Lock()
