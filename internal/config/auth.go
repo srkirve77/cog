@@ -141,14 +141,9 @@ type ProviderInfo struct {
 
 func KnownProviders() []ProviderInfo {
 	return []ProviderInfo{
-		{Name: "anthropic", Description: "Anthropic Claude (requires API key)", EnvVar: "ANTHROPIC_API_KEY"},
-		{Name: "openai", Description: "OpenAI GPT models (requires API key)", EnvVar: "OPENAI_API_KEY"},
 		{Name: "copilot", Description: "GitHub Copilot (uses gh CLI auth)", EnvVar: "GITHUB_COPILOT_API_KEY"},
-		{Name: "xai", Description: "xAI Grok (requires API key)", EnvVar: "XAI_API_KEY"},
-		{Name: "groq", Description: "Groq fast inference (requires API key)", EnvVar: "GROQ_API_KEY"},
-		{Name: "openrouter", Description: "OpenRouter multi-model (requires API key)", EnvVar: "OPENROUTER_API_KEY"},
-		{Name: "opencode-zen", Description: "OpenCode Zen (requires API key)", EnvVar: "OPENCODE_API_KEY"},
 		{Name: "ollama", Description: "Ollama local models (no API key needed)", EnvVar: ""},
+		{Name: "opencode-zen", Description: "OpenCode Zen (requires API key)", EnvVar: "OPENCODE_API_KEY"},
 	}
 }
 

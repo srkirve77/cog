@@ -35,14 +35,15 @@ func stubModel(providerErr error) *Model {
 	s := spinner.New()
 	s.Style = styleSpinner
 	return &Model{
-		viewport:    vp,
-		messages:    []UIMessage{},
-		input:       []rune{},
-		agent:       a,
-		cfg:         cfg,
-		cmdReg:      cmdReg,
-		spinner:     s,
-		providerErr: providerErr,
+		viewport:         vp,
+		messages:         []UIMessage{},
+		input:            []rune{},
+		agent:            a,
+		cfg:              cfg,
+		cmdReg:           cmdReg,
+		spinner:          s,
+		providerErr:      providerErr,
+		suggestionIndex:  -1,
 	}
 }
 
@@ -386,9 +387,25 @@ func TestEnterCommand(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *Model, got %T", updated)
 	}
-	// Should show help output
+	// Should show help output as a navigable overlay
+	if len(model.outputLines) == 0 {
+		t.Fatal("expected outputLines for /help")
+	}
+	// Verify it contains the expected text
+	found := false
+	for _, line := range model.outputLines {
+		if strings.Contains(line, "Available commands") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("expected help content in outputLines, got: %v", model.outputLines)
+	}
+	// Dismiss the overlay
+	model.dismissOutput(true)
 	if len(model.messages) == 0 {
-		t.Fatal("expected at least one message for /help")
+		t.Fatal("expected at least one message after dismiss")
 	}
 	lastMsg := model.messages[len(model.messages)-1]
 	if lastMsg.Role != "system" {
@@ -489,8 +506,13 @@ func TestEnterProviderErrorAllowsCommands(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *Model, got %T", updated)
 	}
+	if len(model.outputLines) == 0 {
+		t.Fatal("expected outputLines for /help")
+	}
+	// Dismiss to verify messages are populated
+	model.dismissOutput(true)
 	if len(model.messages) == 0 {
-		t.Fatal("expected at least one message for /help")
+		t.Fatal("expected at least one message after dismiss")
 	}
 	lastMsg := model.messages[len(model.messages)-1]
 	if lastMsg.Role != "system" {
@@ -608,5 +630,31 @@ func TestWindowSizeMsg(t *testing.T) {
 	}
 	if model.viewport.Height != 35 {
 		t.Errorf("viewport.Height = %d, want 35", model.viewport.Height)
+	}
+}
+
+func TestSuggestionAutoCompleteDispatches(t *testing.T) {
+	m := stubModel(nil)
+	// Simulate typing "/mo" and suggestions showing "model"
+	m.input = []rune("/mo")
+	m.inputPos = 3
+	m.suggestionPrefix = "mo"
+	m.suggestionIndex = 0
+
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil {
+		t.Errorf("expected nil cmd for suggestion auto-complete, got %v", cmd)
+	}
+	model, ok := updated.(*Model)
+	if !ok {
+		t.Fatalf("expected *Model, got %T", updated)
+	}
+	// Input should be cleared (dispatched)
+	if len(model.input) != 0 {
+		t.Errorf("input should be cleared after dispatch, got %q", string(model.input))
+	}
+	// Should have produced output (either overlay or message)
+	if len(model.outputLines) == 0 && len(model.messages) == 0 {
+		t.Error("expected output from dispatched command")
 	}
 }

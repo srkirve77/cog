@@ -11,38 +11,41 @@ func TestCreateProviderNoKey(t *testing.T) {
 	// Save original env and restore
 	origAnthropic := os.Getenv("ANTHROPIC_API_KEY")
 	origOpenAI := os.Getenv("OPENAI_API_KEY")
+	origOpenCode := os.Getenv("OPENCODE_API_KEY")
 	defer func() {
 		os.Setenv("ANTHROPIC_API_KEY", origAnthropic)
 		os.Setenv("OPENAI_API_KEY", origOpenAI)
+		os.Setenv("OPENCODE_API_KEY", origOpenCode)
 	}()
 
 	os.Unsetenv("ANTHROPIC_API_KEY")
 	os.Unsetenv("OPENAI_API_KEY")
+	os.Unsetenv("OPENCODE_API_KEY")
 
 	cfg = config.DefaultConfig()
-	cfg.Provider = "anthropic"
-	cfg.Model = "claude-sonnet-4-20250514"
+	cfg.Provider = "unsupported-provider"
 
 	provider, err := createProvider()
 	if err == nil {
-		t.Fatal("expected error for anthropic with no API key, got nil")
+		t.Fatal("expected error for unsupported provider, got nil")
 	}
 	if provider != nil {
 		t.Fatal("expected nil provider, got non-nil")
 	}
-	if err.Error() != "no API key for anthropic (set ANTHROPIC_API_KEY)" {
-		t.Errorf("unexpected error message: %v", err)
+	expected := "unsupported provider: unsupported-provider (supported: copilot, ollama, opencode-zen)"
+	if err.Error() != expected {
+		t.Errorf("unexpected error message:\ngot:  %v\nwant: %s", err, expected)
 	}
 }
 
-func TestCreateProviderAnthropic(t *testing.T) {
-	orig := os.Getenv("ANTHROPIC_API_KEY")
-	defer os.Setenv("ANTHROPIC_API_KEY", orig)
-	os.Setenv("ANTHROPIC_API_KEY", "sk-test-key")
+func TestCreateProviderOpenCodeZen(t *testing.T) {
+	orig := os.Getenv("OPENCODE_API_KEY")
+	defer os.Setenv("OPENCODE_API_KEY", orig)
+	os.Setenv("OPENCODE_API_KEY", "sk-test-key")
 
 	cfg = config.DefaultConfig()
-	cfg.Provider = "anthropic"
-	cfg.Model = "claude-sonnet-4-20250514"
+	cfg.Provider = "opencode-zen"
+	cfg.Model = "gpt-4o"
 
 	provider, err := createProvider()
 	if err != nil {
@@ -51,8 +54,8 @@ func TestCreateProviderAnthropic(t *testing.T) {
 	if provider == nil {
 		t.Fatal("expected non-nil provider")
 	}
-	if provider.Name() != "anthropic" {
-		t.Errorf("expected anthropic provider, got %s", provider.Name())
+	if provider.Name() != "opencode-zen" {
+		t.Errorf("expected opencode-zen provider, got %s", provider.Name())
 	}
 }
 
