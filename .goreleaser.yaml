@@ -37,38 +37,21 @@ archives:
 checksum:
   name_template: "checksums.txt"
 
-brews:
-  - # GitHub repo of the tap
+homebrew_casks:
+  - name: cog
+    binaries:
+      - cog
     repository:
       owner: srkirve77
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-
-    # Formula name — "cog" would create cog.rb
-    name: cog
-
     homepage: "https://github.com/srkirve77/cog"
     description: "AI coding agent for the terminal — conversational LLM interface with tool-calling"
     license: "MIT"
-
-    # The install block of the formula
-    install: |-
-      bin.install "cog"
-
-    test: |-
-      assert_match version.to_s, shell_output("#{bin}/cog --version")
-
-    # Dependencies (none for cog since CGO_ENABLED=0)
-    dependencies: []
-
-    # Skip if no archive matches (e.g. 32-bit windows only builds)
     skip_upload: false
-
-    # Set the download strategy
-    download_strategy: CurlDownloadStrategy
-
-    # Custom options for the formula
-    custom_block: []
+    # Directory inside the tap repo (defaults to Casks)
+    directory: "Casks"
+    commit_msg_template: "cog {{ .Tag }}: update Homebrew Cask"
 
 changelog:
   sort: asc
