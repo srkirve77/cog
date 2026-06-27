@@ -13,12 +13,14 @@ var (
 	cfgFile     string
 	continueSess bool
 	resumeSess   bool
+	Version     = "dev" // set via ldflags at build time
 )
 
 // rootCmd represents the base command when called without any subcommands.
 var rootCmd = &cobra.Command{
-	Use:   "cog",
-	Short: "AI coding agent for the terminal",
+	Use:     "cog",
+	Short:   "AI coding agent for the terminal",
+	Version: Version,
 	Long: `cog is a production-quality terminal-based AI coding agent.
 It provides a conversational interface to LLMs with tool-calling capabilities.
 

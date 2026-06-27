@@ -6,33 +6,23 @@ before:
     - go generate ./...
 
 builds:
-  - main: ./...
+  - main: .
+    binary: cog
     env:
       - CGO_ENABLED=0
+    ldflags:
+      - -s -w -X github.com/shubhamkirve/cog/cmd.Version={{.Version}}
     goos:
       - linux
       - windows
       - darwin
     goarch:
-      - arm64
       - amd64
+      - arm64
       - "386"
-
-homebrew_casks:
-  - name: cog-cli
-    # Automatically handles the default "Casks" directory inside your tap repo
-    repository:
-      owner: srkirve77
-      name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    
-    homepage: "https://github.com"
-    description: "AI Coding Agent"
-    license: "MIT"
 
 archives:
   - formats: [tar.gz]
-    # this name template makes the OS and Arch compatible with the results of `uname`.
     name_template: >-
       {{ .ProjectName }}_
       {{- title .Os }}_
@@ -40,10 +30,45 @@ archives:
       {{- else if eq .Arch "386" }}i386
       {{- else }}{{ .Arch }}{{ end }}
       {{- if .Arm }}v{{ .Arm }}{{ end }}
-    # use zip for windows archives
     format_overrides:
       - goos: windows
         formats: [zip]
+
+checksum:
+  name_template: "checksums.txt"
+
+brews:
+  - # GitHub repo of the tap
+    repository:
+      owner: srkirve77
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+
+    # Formula name — "cog" would create cog.rb
+    name: cog
+
+    homepage: "https://github.com/srkirve77/cog"
+    description: "AI coding agent for the terminal — conversational LLM interface with tool-calling"
+    license: "MIT"
+
+    # The install block of the formula
+    install: |-
+      bin.install "cog"
+
+    test: |-
+      assert_match version.to_s, shell_output("#{bin}/cog --version")
+
+    # Dependencies (none for cog since CGO_ENABLED=0)
+    dependencies: []
+
+    # Skip if no archive matches (e.g. 32-bit windows only builds)
+    skip_upload: false
+
+    # Set the download strategy
+    download_strategy: CurlDownloadStrategy
+
+    # Custom options for the formula
+    custom_block: []
 
 changelog:
   sort: asc
