@@ -18,17 +18,20 @@ builds:
       - amd64
       - "386"
 
-homebrew_casks:
+homebrew:
   - name: cog
-    # Automatically handles the default "Casks" directory inside your tap repo
     repository:
       owner: srkirve77
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     
+    directory: Formula
     homepage: "https://github.com"
-    description: "AI Coding Agent"
+    description: "AI command line tool"
     license: "MIT"
+
+    install: |
+      bin.install "cog"
 
 archives:
   - formats: [tar.gz]
