@@ -175,7 +175,7 @@ func NewModel(a *agent.Agent, cfg *config.Config, cmdReg *command.Registry, prov
 func (m *Model) Init() tea.Cmd {
 	return tea.Batch(
 		m.spinner.Tick,
-		tea.SetWindowTitle("cog — AI Coding Agent"),
+		tea.SetWindowTitle("cog-cli — AI Coding Agent"),
 	)
 }
 
@@ -709,7 +709,7 @@ func (m *Model) renderMessages() string {
 		case "user":
 			b.WriteString(styleUser.Render("You:") + " " + msg.Content + "\n\n")
 		case "assistant":
-			b.WriteString(styleAssistant.Render("cog:") + " " + msg.Content + "\n\n")
+			b.WriteString(styleAssistant.Render("cog-cli:") + " " + msg.Content + "\n\n")
 		case "tool":
 			b.WriteString(styleToolCall.Render(msg.Content) + "\n\n")
 		case "tool_result":
@@ -721,7 +721,7 @@ func (m *Model) renderMessages() string {
 		}
 	}
 	if m.processing && m.currentResponse.Len() > 0 {
-		b.WriteString(styleAssistant.Render("cog:") + " " + m.currentResponse.String() + "\n")
+		b.WriteString(styleAssistant.Render("cog-cli:") + " " + m.currentResponse.String() + "\n")
 	}
 	return b.String()
 }

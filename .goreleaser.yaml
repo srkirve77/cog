@@ -7,7 +7,7 @@ before:
 
 builds:
   - main: .
-    binary: cog
+    binary: cog-cli
     env:
       - CGO_ENABLED=0
     ldflags:
@@ -38,9 +38,9 @@ checksum:
   name_template: "checksums.txt"
 
 homebrew_casks:
-  - name: cog
+  - name: cog-cli
     binaries:
-      - cog
+      - cog-cli
     repository:
       owner: srkirve77
       name: homebrew-tap

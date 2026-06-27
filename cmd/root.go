@@ -18,7 +18,7 @@ var (
 
 // rootCmd represents the base command when called without any subcommands.
 var rootCmd = &cobra.Command{
-	Use:     "cog",
+	Use:     "cog-cli",
 	Short:   "AI coding agent for the terminal",
 	Version: Version,
 	Long: `cog is a production-quality terminal-based AI coding agent.

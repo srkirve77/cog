@@ -1,6 +1,6 @@
 .PHONY: all build run test clean install lint
 
-BINARY := cog
+make: BINARY := cog-cli
 GO := go
 BUILD_DIR := build
 
@@ -20,7 +20,7 @@ clean:
 	$(GO) clean
 
 install:
-	$(GO) install .
+	$(GO) install -o $(BUILD_DIR)/$(BINARY) .
 
 lint:
 	$(GO) vet ./...
