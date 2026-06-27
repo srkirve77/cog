@@ -1,4 +1,4 @@
-version: 0
+version: 2
 
 before:
   hooks:
@@ -17,6 +17,18 @@ builds:
       - arm64
       - amd64
       - "386"
+
+homebrew_casks:
+  - name: cog
+    # Automatically handles the default "Casks" directory inside your tap repo
+    repository:
+      owner: srkirve77
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    
+    homepage: "https://github.com"
+    description: "AI Coding Agent"
+    license: "MIT"
 
 archives:
   - formats: [tar.gz]
@@ -46,6 +58,3 @@ release:
     ---
 
     Released by [GoReleaser](https://github.com/goreleaser/goreleaser).
-
-brews:
-  - name: cog
