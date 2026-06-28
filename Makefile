@@ -1,26 +1,29 @@
-.PHONY: all build run test clean install lint
+.PHONY: all build run test clean install lint deploy
 
-make: BINARY := cog-cli
+BINARY := cog-cli
 GO := go
-BUILD_DIR := build
+INSTALL_DIR := $(HOME)/.local/bin
 
 all: build
 
 build:
-	$(GO) build -o $(BUILD_DIR)/$(BINARY) .
+	$(GO) build -o $(BINARY) .
+
+deploy: build
+	cp $(BINARY) $(INSTALL_DIR)/$(BINARY)
+	@echo "✓ Deployed $(BINARY) → $(INSTALL_DIR)/$(BINARY)"
 
 run: build
-	./$(BUILD_DIR)/$(BINARY)
+	./$(BINARY)
 
 test:
 	$(GO) test ./...
 
 clean:
-	rm -rf $(BUILD_DIR)
+	rm -f $(BINARY)
 	$(GO) clean
 
-install:
-	$(GO) install -o $(BUILD_DIR)/$(BINARY) .
+install: deploy
 
 lint:
 	$(GO) vet ./...
