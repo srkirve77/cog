@@ -100,8 +100,8 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 			slog.Info("falling back to GitHub Copilot — set " + cfg.Provider + " API key to use that provider instead")
 			provider = copilotProvider
 			providerErr = nil
-			cfg.Provider = "copilot"
-			cfg.Model = "gpt-4o-copilot"
+			cfg.Provider = "github-copilot"
+			cfg.Model = "gpt-4o"
 		}
 	}
 
@@ -153,7 +153,7 @@ func createProvider() (llm.Provider, error) {
 	apiKey := cfg.ResolveAPIKeyWithAuth(cfg.Provider)
 
 	switch cfg.Provider {
-	case "copilot":
+	case "github-copilot", "copilot":
 		return llm.NewCopilotProvider(apiKey, cfg.Model)
 	case "ollama":
 		model := cfg.Model
@@ -161,12 +161,12 @@ func createProvider() (llm.Provider, error) {
 			model = "llama3.2"
 		}
 		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama"), nil
-	case "opencode-zen":
+	case "opencode", "opencode-zen":
 		if apiKey == "" {
-			return nil, fmt.Errorf("no API key for opencode-zen (set OPENCODE_API_KEY)")
+			return nil, fmt.Errorf("no API key for opencode (set OPENCODE_API_KEY)")
 		}
-		return llm.NewOpenAIProvider(apiKey, "https://opencode.ai/zen/v1", cfg.Model, "opencode-zen"), nil
+		return llm.NewOpenAIProvider(apiKey, "https://opencode.ai/zen/v1", cfg.Model, "opencode"), nil
 	default:
-		return nil, fmt.Errorf("unsupported provider: %s (supported: copilot, ollama, opencode-zen)", cfg.Provider)
+		return nil, fmt.Errorf("unsupported provider: %s (supported: github-copilot, ollama, opencode)", cfg.Provider)
 	}
 }

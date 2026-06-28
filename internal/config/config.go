@@ -48,7 +48,7 @@ type SessionConfig struct {
 func DefaultConfig() *Config {
 	home, _ := os.UserHomeDir()
 	return &Config{
-		Provider: "opencode-zen",
+		Provider: "opencode",
 		Model:    "big-pickle",
 		Thinking: "medium",
 		Tools:    []string{"read", "write", "edit", "bash", "grep", "find", "ls"},
@@ -134,10 +134,10 @@ func (c *Config) ResolveAPIKey(provider string) string {
 		return os.Getenv("GROQ_API_KEY")
 	case "xai":
 		return os.Getenv("XAI_API_KEY")
-	case "copilot":
+	case "github-copilot", "copilot":
 		// Copilot can auth via gh CLI — env var is optional
 		return os.Getenv("GITHUB_COPILOT_API_KEY")
-	case "opencode-zen":
+	case "opencode", "opencode-zen":
 		return os.Getenv("OPENCODE_API_KEY")
 	default:
 		return os.Getenv(fmt.Sprintf("%s_API_KEY", provider))

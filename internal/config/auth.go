@@ -1,9 +1,22 @@
 // Package config provides auth credential storage.
-// Credentials are stored in ~/.cog/auth.json matching pi's format:
+// Credentials are stored in ~/.cog-cli/agent/auth.json:
 //
 //	{
-//	  "anthropic": { "type": "api_key", "key": "sk-ant-..." },
-//	  "openai": { "type": "api_key", "key": "sk-..." }
+//	  "github-copilot": {
+//	    "type": "oauth",
+//	    "refresh": "ghu_...",
+//	    "access": "tid=...",
+//	    "expires": 1782653402000,
+//	    "availableModelIds": ["claude-sonnet-4.6", ...]
+//	  },
+//	  "openai": {
+//	    "type": "api_key",
+//	    "key": "sk-proj-..."
+//	  },
+//	  "opencode": {
+//	    "type": "api_key",
+//	    "key": "sk-..."
+//	  }
 //	}
 package config
 
@@ -21,18 +34,16 @@ func authFilePath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("home dir: %w", err)
 	}
-	dir := filepath.Join(home, ".cog")
+	dir := filepath.Join(home, ".cog-cli", "agent")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", fmt.Errorf("create .cog dir: %w", err)
+		return "", fmt.Errorf("create .cog-cli/agent dir: %w", err)
 	}
 	return filepath.Join(dir, "auth.json"), nil
 }
 
-// authEntry represents a single provider credential entry.
-type authEntry struct {
-	Type string `json:"type"`
-	Key  string `json:"key"`
-}
+// authEntry can hold either an api_key entry or an oauth entry.
+// It uses a dynamic map to support both formats.
+type authEntry map[string]any
 
 // authFile is the on-disk structure.
 type authFile map[string]authEntry
@@ -79,6 +90,7 @@ func saveAuth(auth authFile) error {
 }
 
 // StoreAPIKey saves an API key for the given provider.
+// The provider name is the key in the auth JSON (e.g. "github-copilot", "opencode").
 func StoreAPIKey(provider, key string) error {
 	authMu.Lock()
 	defer authMu.Unlock()
@@ -86,12 +98,33 @@ func StoreAPIKey(provider, key string) error {
 	if err != nil {
 		return err
 	}
-	auth[provider] = authEntry{Type: "api_key", Key: key}
+	auth[provider] = authEntry{"type": "api_key", "key": key}
+	return saveAuth(auth)
+}
+
+// StoreOAuthTokens saves OAuth tokens for a provider (e.g. github-copilot).
+func StoreOAuthTokens(provider, refreshToken, accessToken string, expires int64, modelIDs []string) error {
+	authMu.Lock()
+	defer authMu.Unlock()
+	auth, err := loadAuth()
+	if err != nil {
+		return err
+	}
+	entry := authEntry{
+		"type":    "oauth",
+		"refresh": refreshToken,
+		"access":  accessToken,
+		"expires": expires,
+	}
+	if len(modelIDs) > 0 {
+		entry["availableModelIds"] = modelIDs
+	}
+	auth[provider] = entry
 	return saveAuth(auth)
 }
 
 // LoadAPIKey retrieves a stored API key for the given provider.
-// Returns empty string if not found.
+// Returns empty string if not found or not an api_key type.
 func LoadAPIKey(provider string) (string, error) {
 	authMu.RLock()
 	defer authMu.RUnlock()
@@ -100,12 +133,45 @@ func LoadAPIKey(provider string) (string, error) {
 		return "", err
 	}
 	if entry, ok := auth[provider]; ok {
-		return entry.Key, nil
+		if t, _ := entry["type"].(string); t == "api_key" {
+			if k, _ := entry["key"].(string); k != "" {
+				return k, nil
+			}
+		}
 	}
 	return "", nil
 }
 
-// RemoveAPIKey deletes a stored API key.
+// LoadOAuthTokens retrieves stored OAuth tokens for a provider.
+func LoadOAuthTokens(provider string) (refresh, access string, expires int64, modelIDs []string, ok bool) {
+	authMu.RLock()
+	defer authMu.RUnlock()
+	auth, err := loadAuth()
+	if err != nil {
+		return "", "", 0, nil, false
+	}
+	entry, found := auth[provider]
+	if !found {
+		return "", "", 0, nil, false
+	}
+	if t, _ := entry["type"].(string); t != "oauth" {
+		return "", "", 0, nil, false
+	}
+	refresh, _ = entry["refresh"].(string)
+	access, _ = entry["access"].(string)
+	expiresF, _ := entry["expires"].(float64)
+	expires = int64(expiresF)
+	if mids, ok := entry["availableModelIds"].([]any); ok {
+		for _, m := range mids {
+			if s, ok := m.(string); ok {
+				modelIDs = append(modelIDs, s)
+			}
+		}
+	}
+	return refresh, access, expires, modelIDs, true
+}
+
+// RemoveAPIKey deletes a stored credential entry.
 func RemoveAPIKey(provider string) error {
 	authMu.Lock()
 	defer authMu.Unlock()
@@ -141,9 +207,9 @@ type ProviderInfo struct {
 
 func KnownProviders() []ProviderInfo {
 	return []ProviderInfo{
-		{Name: "copilot", Description: "GitHub Copilot (uses gh CLI auth)", EnvVar: "GITHUB_COPILOT_API_KEY"},
+		{Name: "github-copilot", Description: "GitHub Copilot (uses OAuth)", EnvVar: "GITHUB_COPILOT_API_KEY"},
 		{Name: "ollama", Description: "Ollama local models (no API key needed)", EnvVar: ""},
-		{Name: "opencode-zen", Description: "OpenCode Zen (requires API key)", EnvVar: "OPENCODE_API_KEY"},
+		{Name: "opencode", Description: "OpenCode Zen (requires API key)", EnvVar: "OPENCODE_API_KEY"},
 	}
 }
 
@@ -175,9 +241,9 @@ func resolveEnvKey(provider string) string {
 		return os.Getenv("GROQ_API_KEY")
 	case "xai":
 		return os.Getenv("XAI_API_KEY")
-	case "copilot":
+	case "github-copilot", "copilot":
 		return os.Getenv("GITHUB_COPILOT_API_KEY")
-	case "opencode-zen":
+	case "opencode", "opencode-zen":
 		return os.Getenv("OPENCODE_API_KEY")
 	default:
 		return os.Getenv(fmt.Sprintf("%s_API_KEY", provider))

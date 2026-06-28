@@ -32,7 +32,7 @@ func TestCreateProviderNoKey(t *testing.T) {
 	if provider != nil {
 		t.Fatal("expected nil provider, got non-nil")
 	}
-	expected := "unsupported provider: unsupported-provider (supported: copilot, ollama, opencode-zen)"
+	expected := "unsupported provider: unsupported-provider (supported: github-copilot, ollama, opencode)"
 	if err.Error() != expected {
 		t.Errorf("unexpected error message:\ngot:  %v\nwant: %s", err, expected)
 	}
@@ -44,7 +44,7 @@ func TestCreateProviderOpenCodeZen(t *testing.T) {
 	os.Setenv("OPENCODE_API_KEY", "sk-test-key")
 
 	cfg = config.DefaultConfig()
-	cfg.Provider = "opencode-zen"
+	cfg.Provider = "opencode"
 	cfg.Model = "gpt-4o"
 
 	provider, err := createProvider()
@@ -54,15 +54,15 @@ func TestCreateProviderOpenCodeZen(t *testing.T) {
 	if provider == nil {
 		t.Fatal("expected non-nil provider")
 	}
-	if provider.Name() != "opencode-zen" {
-		t.Errorf("expected opencode-zen provider, got %s", provider.Name())
+	if provider.Name() != "opencode" {
+		t.Errorf("expected opencode provider, got %s", provider.Name())
 	}
 }
 
 func TestCreateProviderCopilot(t *testing.T) {
 	cfg = config.DefaultConfig()
-	cfg.Provider = "copilot"
-	cfg.Model = "gpt-4o-copilot"
+	cfg.Provider = "github-copilot"
+	cfg.Model = "gpt-4o"
 
 	provider, err := createProvider()
 	if err != nil {
@@ -73,7 +73,7 @@ func TestCreateProviderCopilot(t *testing.T) {
 	if provider == nil {
 		t.Fatal("expected non-nil provider")
 	}
-	if provider.Name() != "copilot" {
-		t.Errorf("expected copilot provider, got %s", provider.Name())
+	if provider.Name() != "github-copilot" {
+		t.Errorf("expected github-copilot provider, got %s", provider.Name())
 	}
 }

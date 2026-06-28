@@ -378,7 +378,7 @@ func (a *Agent) Providers() []llm.Provider {
 			continue
 		}
 		apiKey := a.cfg.ResolveAPIKeyWithAuth(p.Name)
-		if apiKey == "" && p.Name != "ollama" && p.Name != "copilot" {
+		if apiKey == "" && p.Name != "ollama" && p.Name != "github-copilot" {
 			continue
 		}
 		if prov := a.createProviderFor(p.Name, apiKey); prov != nil {
@@ -398,14 +398,14 @@ func (a *Agent) createProviderFor(name, apiKey string) llm.Provider {
 			model = "llama3.2"
 		}
 		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama")
-	case "copilot":
+	case "github-copilot", "copilot":
 		p, _ := llm.NewCopilotProvider(apiKey, a.cfg.Model)
 		return p
-	case "opencode-zen":
+	case "opencode", "opencode-zen":
 		if apiKey == "" {
 			return nil
 		}
-		return llm.NewOpenAIProvider(apiKey, "https://opencode.ai/zen/v1", a.cfg.Model, "opencode-zen")
+		return llm.NewOpenAIProvider(apiKey, "https://opencode.ai/zen/v1", a.cfg.Model, "opencode")
 	default:
 		return nil
 	}

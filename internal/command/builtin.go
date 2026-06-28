@@ -199,17 +199,17 @@ func loginCmd(ctx context.Context, args string) (string, error) {
 			}
 		}
 		b.WriteString("\nExamples:\n")
-		b.WriteString("  /login anthropic   (then paste your API key)\n")
-		b.WriteString("  /login copilot     (uses gh CLI auth)\n")
-		b.WriteString("  /login ollama      (local, no API key needed)\n")
+		b.WriteString("  /login github-copilot  (uses gh CLI OAuth)\n")
+		b.WriteString("  /login opencode        (then paste your API key)\n")
+		b.WriteString("  /login ollama          (local, no API key needed)\n")
 		return b.String(), nil
 	}
 
 	// /login <provider> — try to find and store
 	for _, p := range providers {
 		if strings.EqualFold(p.Name, args) {
-			if p.Name == "copilot" {
-				if err := config.StoreAPIKey("copilot", "gh_cli"); err != nil {
+			if p.Name == "github-copilot" || p.Name == "copilot" {
+				if err := config.StoreAPIKey("github-copilot", "gh_cli"); err != nil {
 					return "", fmt.Errorf("store auth: %w", err)
 				}
 				return "✓ GitHub Copilot configured. Make sure `gh` is authenticated (`gh auth login`).", nil

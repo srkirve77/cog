@@ -978,7 +978,7 @@ func (m *Model) handleLoginSelect(text string) (tea.Model, tea.Cmd) {
 // startKeyEntry enters key-entry mode for the given provider.
 func (m *Model) startKeyEntry(name, desc string) (tea.Model, tea.Cmd) {
 	// Copilot uses gh CLI auth — run the full auth flow asynchronously
-	if name == "copilot" {
+	if name == "github-copilot" || name == "copilot" {
 		m.addMessage("system", "Setting up GitHub Copilot...")
 		return m, m.runGhAuthFlow()
 	}
@@ -1023,7 +1023,7 @@ func (m *Model) handleLoginEnterKey(text string) (tea.Model, tea.Cmd) {
 		m.addMessage("error", fmt.Sprintf("Failed to store API key: %v", err))
 		return m, nil
 	}
-	m.addMessage("system", fmt.Sprintf("✓ API key for %s saved to ~/.cog/auth.json.", m.loginProvider))
+	m.addMessage("system", fmt.Sprintf("✓ API key for %s saved to ~/.cog-cli/agent/auth.json.", m.loginProvider))
 	// Also clear the provider error so the TUI works immediately
 	m.providerErr = nil
 
@@ -1095,7 +1095,7 @@ func (m *Model) runGhVerify() tea.Cmd {
 			}
 		}
 
-		if storeErr := config.StoreAPIKey("copilot", "gh_cli"); storeErr != nil {
+		if storeErr := config.StoreAPIKey("github-copilot", "gh_cli"); storeErr != nil {
 			return ghAuthResultMsg{
 				step:   "verify",
 				output: fmt.Sprintf("Token retrieved but failed to save config: %v", storeErr),
@@ -1121,13 +1121,13 @@ func (m *Model) handleGhAuthResult(msg ghAuthResultMsg) (tea.Model, tea.Cmd) {
 		}
 		// Already authenticated — proceed to login flow
 		m.addMessage("system", "GitHub CLI is available.")
-		m.loginProvider = "copilot"
+		m.loginProvider = "github-copilot"
 		m.addMessage("system", "Starting GitHub authentication...")
 		return m, m.runGhAuthLoginStream()
 
 	case "login":
 		m.addMessage("system", msg.output)
-		m.loginProvider = "copilot"
+		m.loginProvider = "github-copilot"
 		m.addMessage("system", "Starting GitHub authentication...")
 		return m, m.runGhAuthLoginStream()
 
@@ -1146,11 +1146,11 @@ func (m *Model) handleGhAuthResult(msg ghAuthResultMsg) (tea.Model, tea.Cmd) {
 		}
 		m.addMessage("system", "✓ "+msg.output)
 		m.providerErr = nil
-		// Swap active provider to copilot
+		// Swap active provider to github-copilot
 		if m.agent != nil {
-			if p := m.createProviderForKey("copilot", "gh_cli"); p != nil {
+			if p := m.createProviderForKey("github-copilot", "gh_cli"); p != nil {
 				m.agent.SetProvider(p)
-				m.cfg.Provider = "copilot"
+				m.cfg.Provider = "github-copilot"
 			}
 		}
 		return m, nil
@@ -1405,14 +1405,14 @@ func (m *Model) createProviderForKey(name, apiKey string) llm.Provider {
 			model = "llama3.2"
 		}
 		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama")
-	case "copilot":
+	case "github-copilot", "copilot":
 		p, _ := llm.NewCopilotProvider(apiKey, m.cfg.Model)
 		return p
-	case "opencode-zen":
+	case "opencode", "opencode-zen":
 		if apiKey == "" {
 			return nil
 		}
-		return llm.NewOpenAIProvider(apiKey, "https://opencode.ai/zen/v1", m.cfg.Model, "opencode-zen")
+		return llm.NewOpenAIProvider(apiKey, "https://opencode.ai/zen/v1", m.cfg.Model, "opencode")
 	default:
 		return nil
 	}

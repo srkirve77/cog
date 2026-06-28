@@ -99,7 +99,7 @@ func envOrEmpty(key string) string {
 	return strings.TrimSpace(string(val))
 }
 
-func (p *CopilotProvider) Name() string { return "copilot" }
+func (p *CopilotProvider) Name() string { return "github-copilot" }
 
 func (p *CopilotProvider) Models(ctx context.Context) ([]ModelInfo, error) {
 	// The Copilot API may serve models at different paths depending on the deployment.
@@ -153,7 +153,7 @@ func (p *CopilotProvider) Models(ctx context.Context) ([]ModelInfo, error) {
 			models = append(models, ModelInfo{
 				ID:       m.ID,
 				Name:     m.ID,
-				Provider: "copilot",
+				Provider: "github-copilot",
 			})
 		}
 		return models, nil
