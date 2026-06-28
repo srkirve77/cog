@@ -454,21 +454,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					parts := strings.Fields(sel)
 					if len(parts) >= 1 {
 						completed := parts[0]
-						if completed != inputStr {
-							m.input = []rune(completed)
-							m.inputPos = len(m.input)
-							m.suggestionIndex = -1
-							m.suggestionPrefix = ""
-							m.suggestionsList = nil
-							// fall through to dispatch below
-						}
+						// Fill with command + space so user can type the argument
+						m.input = []rune(completed + " ")
+						m.inputPos = len(m.input)
 					}
 				}
-				// Input matches the suggestion exactly — clear suggestion state
-				// and fall through to normal dispatch.
 				m.suggestionIndex = -1
 				m.suggestionPrefix = ""
 				m.suggestionsList = nil
+				return m, nil
 			}
 			text := string(m.input)
 			// Save to command history (skip empty only)

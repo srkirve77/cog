@@ -658,12 +658,16 @@ func TestSuggestionAutoCompleteDispatches(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *Model, got %T", updated)
 	}
-	// Input should be cleared (dispatched)
-	if len(model.input) != 0 {
-		t.Errorf("input should be cleared after dispatch, got %q", string(model.input))
+	// Input should be command + space (auto-complete filled, no dispatch)
+	expected := "/model "
+	if string(model.input) != expected {
+		t.Errorf("input should be %q after auto-complete, got %q", expected, string(model.input))
 	}
-	// Should have produced output (either overlay or message)
-	if len(model.outputLines) == 0 && len(model.messages) == 0 {
-		t.Error("expected output from dispatched command")
+	// Suggestion state should be cleared
+	if model.suggestionIndex != -1 {
+		t.Error("suggestionIndex should be -1")
+	}
+	if model.suggestionsList != nil {
+		t.Error("suggestionsList should be nil")
 	}
 }
