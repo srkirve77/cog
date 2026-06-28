@@ -1,4 +1,4 @@
-// Package config provides auth credential storage.
+// Package config provides auth credential storage and global settings.
 // Credentials are stored in ~/.cog-cli/agent/auth.json:
 //
 //	{
@@ -18,6 +18,10 @@
 //	    "key": "sk-..."
 //	  }
 //	}
+//
+// Global settings (shared across providers/models) are stored in
+// ~/.cog-cli/agent/settings.json.
+
 package config
 
 import (
@@ -248,4 +252,59 @@ func resolveEnvKey(provider string) string {
 	default:
 		return os.Getenv(fmt.Sprintf("%s_API_KEY", provider))
 	}
+}
+
+// SettingsFilePath returns the path to the settings file.
+func SettingsFilePath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("home dir: %w", err)
+	}
+	dir := filepath.Join(home, ".cog-cli", "agent")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", fmt.Errorf("create .cog-cli/agent dir: %w", err)
+	}
+	return filepath.Join(dir, "settings.json"), nil
+}
+
+// Settings holds global settings shared across providers and models.
+type Settings struct {
+	ThinkingMode string `json:"thinkingMode"`
+}
+
+// LoadSettings reads global settings from ~/.cog-cli/agent/settings.json.
+// Returns default settings if the file doesn't exist or is corrupt.
+func LoadSettings() (*Settings, error) {
+	path, err := SettingsFilePath()
+	if err != nil {
+		return &Settings{}, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &Settings{}, nil
+		}
+		return &Settings{}, nil
+	}
+	var s Settings
+	if err := json.Unmarshal(data, &s); err != nil {
+		return &Settings{}, nil
+	}
+	return &s, nil
+}
+
+// SaveSettings persists global settings to ~/.cog-cli/agent/settings.json.
+func SaveSettings(s *Settings) error {
+	path, err := SettingsFilePath()
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal settings: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return fmt.Errorf("write settings: %w", err)
+	}
+	return nil
 }

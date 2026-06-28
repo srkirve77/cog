@@ -282,6 +282,11 @@ var thinkingCmd = func(ctx context.Context, args string) (string, error) {
 	switch level {
 	case "off", "low", "medium", "high":
 		cfg.Thinking = level
+		// Persist to settings.json
+		if s, err := config.LoadSettings(); err == nil {
+			s.ThinkingMode = level
+			config.SaveSettings(s)
+		}
 		return fmt.Sprintf("✓ Thinking mode set to: %s", level), nil
 	case "":
 		cur := cfg.Thinking
