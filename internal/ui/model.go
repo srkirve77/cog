@@ -479,15 +479,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					parts := strings.Fields(sel)
 					if len(parts) >= 1 {
 						completed := parts[0]
-						// Fill with command + space so user can type the argument
-						m.input = []rune(completed + " ")
-						m.inputPos = len(m.input)
+						if completed != inputStr {
+							m.input = []rune(completed)
+							m.inputPos = len(m.input)
+						}
 					}
 				}
+				// Clear suggestion state and fall through to dispatch
 				m.suggestionIndex = -1
 				m.suggestionPrefix = ""
 				m.suggestionsList = nil
-				return m, nil
 			}
 			text := string(m.input)
 			// Save to command history (skip empty only)
@@ -501,17 +502,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
+			// /quit and /exit always work (even during login flow)
+			if text == "/quit" || text == "/exit" {
+				m.quitting = true
+				return m, tea.Quit
+			}
+
 			// === Login state machine ===
 			if m.loginState == loginSelect {
 				return m.handleLoginSelect(text)
 			}
 			if m.loginState == loginEnterKey {
 				return m.handleLoginEnterKey(text)
-			}
-			// /quit and /exit always work
-			if text == "/quit" || text == "/exit" {
-				m.quitting = true
-				return m, tea.Quit
 			}
 
 			// Handle /login specially (multi-step, can't block stdin in TUI)
