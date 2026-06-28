@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os/exec"
@@ -262,6 +264,11 @@ func (p *CopilotProvider) ChatStream(ctx context.Context, req *ChatRequest) (<-c
 
 		for {
 			response, err := stream.Recv()
+			if errors.Is(err, io.EOF) {
+				// Normal end of stream — send done event
+				ch <- StreamEvent{Type: "done"}
+				break
+			}
 			if err != nil {
 				// Send a proper error event instead of silently dropping it
 				ch <- StreamEvent{Type: "error", Error: fmt.Sprintf("copilot stream: %v", err)}
@@ -302,6 +309,7 @@ func (p *CopilotProvider) ChatStream(ctx context.Context, req *ChatRequest) (<-c
 						OutputTokens: response.Usage.CompletionTokens,
 					},
 				}
+				break
 			}
 		}
 	}()
