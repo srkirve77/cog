@@ -13,9 +13,14 @@ import (
 // AgentRef provides agent access for commands that need it.
 type Agent interface {
 	ResetSession()
+	ForkSession()
 	Session() *session.Session
 	Provider() llm.Provider
 	SetModel(model string)
+	// Config returns the agent's live config (allows runtime mutations).
+	Config() *config.Config
+	// Providers returns provider instances for all configured providers.
+	Providers() []llm.Provider
 }
 
 var AgentRef Agent
@@ -73,6 +78,11 @@ func RegisterBuiltin(reg *Registry) error {
 			Description: "Manually compact the session context",
 			Handler:     compactCmd,
 		},
+		{
+			Name:        "thinking",
+			Description: "Set thinking mode: /thinking <off|low|medium|high>",
+			Handler:     thinkingCmd,
+		},
 	}
 
 	for _, c := range cmds {
@@ -107,31 +117,47 @@ func modelCmd(ctx context.Context, args string) (string, error) {
 		return fmt.Sprintf("✓ Switched to model: %s", args), nil
 	}
 
-	// /model with no args — fetch live models from the current provider
-	if AgentRef != nil {
-		provider := AgentRef.Provider()
-		if provider != nil {
-			models, err := provider.Models(ctx)
-			if err == nil && len(models) > 0 {
-				var b strings.Builder
-				b.WriteString(fmt.Sprintf("Available models for %s:\n\n", provider.Name()))
-				for _, m := range models {
-					name := m.Name
-					if name == "" {
-						name = m.ID
-					}
-					b.WriteString(fmt.Sprintf("  %-45s %s\n", m.ID, name))
-				}
-				b.WriteString("\nUsage: /model <model-name>\n")
-				return b.String(), nil
-			}
-			if err != nil {
-				return fmt.Sprintf("Could not fetch models: %v\n\nMake sure your provider is configured correctly with /login.", err), nil
-			}
-		}
+	// /model with no args — fetch models from all configured providers
+	if AgentRef == nil {
+		return "No provider configured. Use /login to set up a provider.", nil
 	}
 
-	return "No provider configured. Use /login to set up a provider.", nil
+	providers := AgentRef.Providers()
+	if len(providers) == 0 {
+		return "No provider configured. Use /login to set up a provider.", nil
+	}
+
+	var b strings.Builder
+	b.WriteString("Available models:\n\n")
+
+	hasModels := false
+	for _, provider := range providers {
+		models, err := provider.Models(ctx)
+		if err != nil {
+			continue
+		}
+		if len(models) == 0 {
+			continue
+		}
+		hasModels = true
+		b.WriteString(fmt.Sprintf("  %s:\n", provider.Name()))
+		for _, m := range models {
+			name := m.Name
+			if name == "" {
+				name = m.ID
+			}
+			b.WriteString(fmt.Sprintf("    %-40s %s\n", m.ID, name))
+		}
+		b.WriteString("\n")
+	}
+
+	if !hasModels {
+		return "Could not fetch models from any configured provider. Make sure your API keys are set correctly via /login.", nil
+	}
+
+	b.WriteString("Usage: /model <model-name>  to switch model\n")
+	b.WriteString("  e.g. /model gpt-4o\n")
+	return b.String(), nil
 }
 
 func clearCmd(ctx context.Context, args string) (string, error) {
@@ -222,9 +248,41 @@ func logoutCmd(ctx context.Context, args string) (string, error) {
 }
 
 func forkCmd(ctx context.Context, args string) (string, error) {
-	return "Fork not yet implemented.", nil
+	if AgentRef == nil {
+		return "No active session to fork.", nil
+	}
+	AgentRef.ForkSession()
+	return "✓ Session forked. New session created from current state.", nil
 }
 
 func compactCmd(ctx context.Context, args string) (string, error) {
-	return "Compact not yet implemented.", nil
+	if AgentRef == nil {
+		return "No active session to compact.", nil
+	}
+	s := AgentRef.Session()
+	if s.CompactMessages(32000) {
+		return "✓ Session compacted. Older messages summarized.", nil
+	}
+	return "Session is small enough, no compaction needed.", nil
+}
+
+var thinkingCmd = func(ctx context.Context, args string) (string, error) {
+	if AgentRef == nil {
+		return "", fmt.Errorf("no agent available")
+	}
+	cfg := AgentRef.Config()
+	level := strings.ToLower(strings.TrimSpace(args))
+	switch level {
+	case "off", "low", "medium", "high":
+		cfg.Thinking = level
+		return fmt.Sprintf("✓ Thinking mode set to: %s", level), nil
+	case "":
+		cur := cfg.Thinking
+		if cur == "" {
+			cur = "off"
+		}
+		return fmt.Sprintf("Thinking mode: %s\n\nUsage: /thinking <off|low|medium|high>\n\n  off    — no extended thinking (default)\n  low    — brief reasoning (~1k tokens)\n  medium — moderate reasoning (~5k tokens)\n  high   — deep reasoning (~10k tokens)\n\nNote: only supported by models with extended thinking (e.g. claude-3-7-sonnet).", cur), nil
+	default:
+		return "", fmt.Errorf("invalid level %q — use: off, low, medium, or high", level)
+	}
 }

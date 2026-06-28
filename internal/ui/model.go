@@ -2,9 +2,11 @@
 package ui
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -1299,10 +1301,65 @@ type jsonMsg = json.RawMessage
 // StartInteractive runs the TUI.
 func StartInteractive(a *agent.Agent, cfg *config.Config, cmdReg *command.Registry, providerErr error) error {
 	m := NewModel(a, cfg, cmdReg, providerErr)
+
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	m.program = p
 	_, err := p.Run()
-	return err
+	if err != nil {
+		// If the TUI fails (e.g. /dev/tty not available under debugger),
+		// fall back to a simple readline loop for debugging.
+		if strings.Contains(err.Error(), "/dev/tty") || strings.Contains(err.Error(), "device not configured") {
+			return startFallbackREPL(a, cfg, cmdReg)
+		}
+		return err
+	}
+	return nil
+}
+
+// startFallbackREPL is a simple readline loop used when the TUI is not available
+// (e.g. running under dlv debugger where /dev/tty is not accessible).
+func startFallbackREPL(a *agent.Agent, cfg *config.Config, cmdReg *command.Registry) error {
+	fmt.Println("cog-cli (fallback REPL mode — TUI not available)")
+	fmt.Println("Type /help for commands, /quit to exit.")
+	fmt.Println()
+
+	scanner := bufio.NewScanner(os.Stdin)
+	for {
+		fmt.Print("> ")
+		if !scanner.Scan() {
+			break
+		}
+		text := strings.TrimSpace(scanner.Text())
+		if text == "" {
+			continue
+		}
+		if text == "/quit" || text == "/exit" {
+			fmt.Println("Goodbye!")
+			break
+		}
+
+		if strings.HasPrefix(text, "/") && cmdReg != nil {
+			ctx := context.Background()
+			handled, output, err := cmdReg.Dispatch(ctx, text)
+			if handled {
+				if err != nil {
+					fmt.Printf("Error: %s\n", err.Error())
+				} else {
+					fmt.Println(output)
+				}
+				continue
+			}
+		}
+
+		// Send to agent (streaming)
+		content, err := a.RunStream(context.Background(), text)
+		if err != nil {
+			fmt.Printf("Error: %s\n", err.Error())
+			continue
+		}
+		fmt.Println(content)
+	}
+	return scanner.Err()
 }
 
 // handleTabCompletion provides basic @file path completion.
