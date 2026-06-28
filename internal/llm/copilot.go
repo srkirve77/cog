@@ -23,6 +23,12 @@ type CopilotProvider struct {
 	model   string
 }
 
+// copilotNoToolModels lists Copilot models that don't support function/tool calling.
+var copilotNoToolModels = map[string]bool{
+	"claude-sonnet-copilot": true,
+	"gemini-copilot":       true,
+}
+
 // NewCopilotProvider creates a new GitHub Copilot provider.
 // It auto-detects the API key from:
 //   1. The provided apiKey parameter
@@ -225,10 +231,31 @@ func (p *CopilotProvider) buildRequest(req *ChatRequest, stream bool) openai.Cha
 				Content: msg.Content,
 			})
 		case RoleAssistant:
-			openAIReq.Messages = append(openAIReq.Messages, openai.ChatCompletionMessage{
+			m := openai.ChatCompletionMessage{
 				Role:    openai.ChatMessageRoleAssistant,
 				Content: msg.Content,
-			})
+			}
+			if len(msg.ToolUse) > 0 {
+				tools := make([]openai.ToolCall, 0, len(msg.ToolUse))
+				for _, tc := range msg.ToolUse {
+					args := string(tc.Input)
+					// Validate that arguments are valid JSON
+					if args != "" && !json.Valid(tc.Input) {
+						// Not valid JSON — wrap in an object or skip
+						args = "{}"
+					}
+					tools = append(tools, openai.ToolCall{
+						ID:   tc.ID,
+						Type: "function",
+						Function: openai.FunctionCall{
+							Name:      tc.Name,
+							Arguments: args,
+						},
+					})
+				}
+				m.ToolCalls = tools
+			}
+			openAIReq.Messages = append(openAIReq.Messages, m)
 		case RoleTool:
 			openAIReq.Messages = append(openAIReq.Messages, openai.ChatCompletionMessage{
 				Role:       openai.ChatMessageRoleTool,
@@ -238,7 +265,10 @@ func (p *CopilotProvider) buildRequest(req *ChatRequest, stream bool) openai.Cha
 		}
 	}
 
-	if len(req.Tools) > 0 {
+	// Strip tools for models that don't support function calling
+	model := openAIReq.Model
+	noTool := copilotNoToolModels[strings.ToLower(model)]
+	if !noTool && len(req.Tools) > 0 {
 		tools := make([]openai.Tool, 0, len(req.Tools))
 		for _, t := range req.Tools {
 			tools = append(tools, openai.Tool{
@@ -275,7 +305,8 @@ func (p *CopilotProvider) convertResponse(resp *openai.ChatCompletionResponse) *
 		}
 
 		for _, tc := range choice.Message.ToolCalls {
-			inputJSON, _ := json.Marshal(tc.Function.Arguments)
+			// tc.Function.Arguments is already a JSON string — use raw bytes
+			inputJSON := json.RawMessage(tc.Function.Arguments)
 			c.ToolCalls = append(c.ToolCalls, ToolCall{
 				ID:    tc.ID,
 				Name:  tc.Function.Name,

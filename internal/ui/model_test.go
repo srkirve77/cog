@@ -112,8 +112,8 @@ func TestRenderMessagesUserAndAssistant(t *testing.T) {
 	if !strings.Contains(rendered, "You:") {
 		t.Errorf("should contain 'You:', got: %s", rendered)
 	}
-	if !strings.Contains(rendered, "cog:") {
-		t.Errorf("should contain 'cog:', got: %s", rendered)
+	if !strings.Contains(rendered, "cog-cli:") {
+		t.Errorf("should contain 'cog-cli:', got: %s", rendered)
 	}
 }
 
@@ -327,17 +327,25 @@ func TestCtrlCCancelsProcessing(t *testing.T) {
 	}
 }
 
-func TestCtrlCQuitsWhenNotProcessing(t *testing.T) {
+func TestCtrlCClearsInputWhenNotProcessing(t *testing.T) {
 	m := stubModel(nil)
 	m.processing = false
+	m.input = []rune("some text")
+	m.inputPos = 4
 
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	model, ok := updated.(*Model)
 	if !ok {
 		t.Fatalf("expected *Model, got %T", updated)
 	}
-	if !model.quitting {
-		t.Error("ctrl+c should set quitting when not processing")
+	if model.quitting {
+		t.Error("ctrl+c should not set quitting")
+	}
+	if len(model.input) != 0 {
+		t.Error("ctrl+c should clear input")
+	}
+	if model.inputPos != 0 {
+		t.Error("ctrl+c should reset inputPos")
 	}
 }
 
@@ -640,6 +648,7 @@ func TestSuggestionAutoCompleteDispatches(t *testing.T) {
 	m.inputPos = 3
 	m.suggestionPrefix = "mo"
 	m.suggestionIndex = 0
+	m.suggestionsList = []string{"/model       Switch the active model", "/help        Show available commands"}
 
 	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd != nil {

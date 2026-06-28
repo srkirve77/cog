@@ -140,6 +140,8 @@ type Model struct {
 	// Suggestion navigation
 	suggestionIndex      int    // -1 means no active selection
 	suggestionPrefix     string // prefix that triggered suggestions
+	suggestionsList      []string // currently displayed formatted suggestions
+	maxSuggestVisible    int    // max suggestion lines visible at once
 	// Output overlay (navigable command output)
 	outputLines          []string // command output shown as navigable list
 	outputIndex          int      // currently highlighted line
@@ -148,6 +150,11 @@ type Model struct {
 	modelEntries         []llm.ModelInfo // full unfiltered model list
 	// Viewport auto-scroll
 	scrollToBottom       bool   // if true, scroll viewport to bottom in next View()
+	// Command history (up/down arrow)
+	commandHistory       []string
+	historyIndex         int      // -1 = empty, 0..len-1 = browsing history entries, len = past newest (blank)
+	// Copy notification
+	copiedMsg            string   // transient "copied to clipboard" message, cleared after next render
 }
 
 // NewModel creates a new UI model.
@@ -168,7 +175,10 @@ func NewModel(a *agent.Agent, cfg *config.Config, cmdReg *command.Registry, prov
 		spinner:          s,
 		providerErr:      providerErr,
 		suggestionIndex:  -1,
+		maxSuggestVisible: 8,
 		scrollToBottom:   true,
+		commandHistory:    make([]string, 0),
+		historyIndex:      -1,
 	}
 }
 
@@ -203,14 +213,61 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.addMessage("system", "Cancelled")
 				return m, nil
 			}
+			// Clear input text (like normal terminal)
+			m.input = nil
+			m.inputPos = 0
+			return m, nil
+
+		case "ctrl+d":
+			if m.processing {
+				return m, nil
+			}
 			m.quitting = true
 			return m, tea.Quit
 
-		case "up":
+		case "alt+c":
+			// Copy input text to clipboard via pbcopy (macOS)
+			if len(m.input) > 0 {
+				text := string(m.input)
+				go func() {
+					cmd := exec.Command("pbcopy")
+					cmd.Stdin = strings.NewReader(text)
+					cmd.Run()
+				}()
+				m.copiedMsg = "📋 copied"
+			}
+			return m, nil
+
+		case "alt+a":
+			// Copy all messages to clipboard (alt+a / Option+A)
+			var sb strings.Builder
+			for _, msg := range m.messages {
+				sb.WriteString(msg.Role)
+				sb.WriteString(": ")
+				sb.WriteString(msg.Content)
+				sb.WriteString("\n")
+			}
+			if sb.Len() > 0 {
+				go func() {
+					cmd := exec.Command("pbcopy")
+					cmd.Stdin = strings.NewReader(sb.String())
+					cmd.Run()
+				}()
+				m.copiedMsg = "📋 copied all"
+			}
+			return m, nil
+
+		case "up": 
 			if len(m.outputLines) > 0 {
 				m.outputIndex--
 				if m.outputIndex < 0 {
 					m.outputIndex = 0
+				}
+				// Skip provider headers and blank lines in model overlay
+				if m.outputLabel == "/model" {
+					for m.outputIndex > 0 && !strings.HasPrefix(m.outputLines[m.outputIndex], "    ") {
+						m.outputIndex--
+					}
 				}
 				return m, nil
 			}
@@ -219,6 +276,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.suggestionIndex < 0 {
 					m.suggestionIndex = 0
 				}
+				return m, nil
+			}
+			// Command history navigation (only when not in suggestion mode)
+			if m.suggestionIndex < 0 && len(m.commandHistory) > 0 && m.historyIndex > 0 {
+				m.historyIndex--
+				m.input = []rune(m.commandHistory[m.historyIndex])
+				m.inputPos = len(m.input)
 				return m, nil
 			}
 			m.viewport.LineUp(1)
@@ -230,13 +294,31 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.outputIndex >= len(m.outputLines) {
 					m.outputIndex = len(m.outputLines) - 1
 				}
+				// Skip provider headers and blank lines in model overlay
+				if m.outputLabel == "/model" {
+					for m.outputIndex < len(m.outputLines)-1 && !strings.HasPrefix(m.outputLines[m.outputIndex], "    ") {
+						m.outputIndex++
+					}
+				}
 				return m, nil
 			}
 			if m.suggestionIndex >= 0 {
-				suggestions := m.getSuggestions()
 				m.suggestionIndex++
-				if m.suggestionIndex >= len(suggestions) {
-					m.suggestionIndex = len(suggestions) - 1
+				if m.suggestionIndex >= len(m.suggestionsList) {
+					m.suggestionIndex = len(m.suggestionsList) - 1
+				}
+				return m, nil
+			}
+			// Command history navigation
+			if m.historyIndex >= 0 && m.historyIndex < len(m.commandHistory) {
+				m.historyIndex++
+				if m.historyIndex >= len(m.commandHistory) {
+					// Past the newest entry — clear input
+					m.input = nil
+					m.inputPos = 0
+				} else {
+					m.input = []rune(m.commandHistory[m.historyIndex])
+					m.inputPos = len(m.input)
 				}
 				return m, nil
 			}
@@ -249,6 +331,46 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "pgdown":
 			m.viewport.HalfViewDown()
+			return m, nil
+
+		case "alt+left", "ctrl+left", "alt+b":
+			// Move cursor to beginning of current word or previous word
+			if m.inputPos > 0 {
+				pos := m.inputPos - 1
+				// Skip over any non-alphanumeric characters
+				for pos > 0 {
+					ch := m.input[pos]
+					if isWordChar(ch) {
+						break
+					}
+					pos--
+				}
+				// Skip over the word itself
+				for pos > 0 {
+					ch := m.input[pos-1]
+					if !isWordChar(ch) {
+						break
+					}
+					pos--
+				}
+				m.inputPos = pos
+			}
+			return m, nil
+
+		case "alt+right", "ctrl+right", "alt+f":
+			// Move cursor to the end of the current word or next word
+			if m.inputPos < len(m.input) {
+				pos := m.inputPos
+				// Skip over alphanumeric characters of the current word
+				for pos < len(m.input) && isWordChar(m.input[pos]) {
+					pos++
+				}
+				// Skip over any non-alphanumeric characters to the next word
+				for pos < len(m.input) && !isWordChar(m.input[pos]) {
+					pos++
+				}
+				m.inputPos = pos
+			}
 			return m, nil
 
 		case "enter":
@@ -308,6 +430,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m.startKeyEntry(providerName, desc)
 					}
 				}
+				// If this is a /logout output, select provider to remove
+				if strings.HasPrefix(m.outputLabel, "/logout") && selected != "" {
+					parts := strings.Fields(selected)
+					if len(parts) >= 1 {
+						providerName := parts[0]
+						if err := config.RemoveAPIKey(providerName); err != nil {
+							m.addMessage("error", fmt.Sprintf("Failed to remove key for %s: %v", providerName, err))
+						} else {
+							m.addMessage("system", fmt.Sprintf("✓ Removed stored key for %s", providerName))
+						}
+					}
+					m.outputLines = nil
+					m.outputIndex = 0
+					m.outputLabel = ""
+					return m, nil
+				}
 				// Default: dismiss and save the output as a message
 				m.addMessage("system", strings.Join(m.outputLines, "\n"))
 				m.outputLines = nil
@@ -324,24 +462,35 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// If the input already matches the full command, let it dispatch normally.
 			inputStr := string(m.input)
 			if m.suggestionIndex >= 0 && strings.HasPrefix(inputStr, "/") && !strings.Contains(inputStr, " ") {
-				suggestions := m.getSuggestions()
-				if m.suggestionIndex < len(suggestions) {
-					sel := suggestions[m.suggestionIndex]
-					completed := "/" + sel
-					if completed != inputStr {
-						m.input = []rune(completed)
-						m.inputPos = len(m.input)
-						m.suggestionIndex = -1
-						m.suggestionPrefix = ""
-						// fall through to dispatch below
+				if m.suggestionIndex < len(m.suggestionsList) {
+					sel := m.suggestionsList[m.suggestionIndex]
+					// Extract the command name from the formatted suggestion
+					// Format: "/name   description"
+					parts := strings.Fields(sel)
+					if len(parts) >= 1 {
+						completed := parts[0]
+						if completed != inputStr {
+							m.input = []rune(completed)
+							m.inputPos = len(m.input)
+							m.suggestionIndex = -1
+							m.suggestionPrefix = ""
+							m.suggestionsList = nil
+							// fall through to dispatch below
+						}
 					}
 				}
 				// Input matches the suggestion exactly — clear suggestion state
 				// and fall through to normal dispatch.
 				m.suggestionIndex = -1
 				m.suggestionPrefix = ""
+				m.suggestionsList = nil
 			}
 			text := string(m.input)
+			// Save to command history (skip empty only)
+			if text != "" {
+				m.commandHistory = append(m.commandHistory, text)
+			}
+			m.historyIndex = len(m.commandHistory) // past newest
 			m.input = []rune{}
 			m.inputPos = 0
 			if text == "" {
@@ -364,6 +513,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Handle /login specially (multi-step, can't block stdin in TUI)
 			if strings.HasPrefix(text, "/login") {
 				return m.handleLoginCommand(text)
+			}
+
+			// Handle /logout specially (multi-step, show provider list overlay)
+			if strings.HasPrefix(text, "/logout") {
+				return m.handleLogoutCommand(text)
 			}
 
 			// /commands: dispatch via registry
@@ -519,6 +673,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.content != "" {
 			m.addMessage("assistant", msg.content)
 		}
+		m.currentResponse.Reset()
 		m.usage = msg.usage
 		m.processing = false
 		return m, nil
@@ -576,6 +731,10 @@ func (m *Model) View() string {
 	} else {
 		footerText += " | ↑↓ scroll"
 	}
+	if m.copiedMsg != "" {
+		footerText = m.copiedMsg + "  " + footerText
+		m.copiedMsg = ""
+	}
 	b.WriteString(styleFooter.Render(strings.Repeat("─", max(0, m.width-1))))
 	b.WriteString("\n")
 	b.WriteString(styleFooter.Render(footerText))
@@ -585,19 +744,37 @@ func (m *Model) View() string {
 	inputStr := string(m.input)
 	if !m.processing && m.shellCmd == "" && strings.HasPrefix(inputStr, "/") && !strings.Contains(inputStr, " ") && m.cmdReg != nil {
 		prefix := strings.ToLower(strings.TrimPrefix(inputStr, "/"))
-		suggestions := m.cmdReg.SuggestWithDescriptions(prefix, 10)
-		if len(suggestions) > 0 {
-			// Initialize suggestion navigation state
-			if m.suggestionPrefix != prefix {
-				m.suggestionPrefix = prefix
-				m.suggestionIndex = 0
-			}
-			if m.suggestionIndex >= len(suggestions) {
-				m.suggestionIndex = len(suggestions) - 1
+		// Regenerate only when prefix changes or list was cleared (e.g. after dispatch)
+		if m.suggestionPrefix != prefix || len(m.suggestionsList) == 0 {
+			m.suggestionPrefix = prefix
+			m.suggestionsList = m.cmdReg.SuggestWithDescriptions(prefix, 20)
+			m.suggestionIndex = 0
+		}
+		if len(m.suggestionsList) > 0 {
+			if m.suggestionIndex >= len(m.suggestionsList) {
+				m.suggestionIndex = len(m.suggestionsList) - 1
 			}
 			b.WriteString(styleToolResult.Render("Available commands:"))
 			b.WriteString("\n")
-			for i, s := range suggestions {
+			// Show a visible window centered on the selection
+			showCount := m.maxSuggestVisible
+			if showCount > len(m.suggestionsList) {
+				showCount = len(m.suggestionsList)
+			}
+			start := m.suggestionIndex - showCount/2
+			if start < 0 {
+				start = 0
+			}
+			end := start + showCount
+			if end > len(m.suggestionsList) {
+				end = len(m.suggestionsList)
+				start = end - showCount
+				if start < 0 {
+					start = 0
+				}
+			}
+			for i := start; i < end; i++ {
+				s := m.suggestionsList[i]
 				if i == m.suggestionIndex {
 					b.WriteString(styleToolCall.Render("  ▸ " + s))
 					b.WriteString("\n")
@@ -606,13 +783,19 @@ func (m *Model) View() string {
 					b.WriteString("\n")
 				}
 			}
+			if len(m.suggestionsList) > showCount {
+				b.WriteString(styleToolResult.Render(fmt.Sprintf("  ... %d/%d commands", m.suggestionIndex+1, len(m.suggestionsList))))
+				b.WriteString("\n")
+			}
 		} else {
 			m.suggestionIndex = -1
 			m.suggestionPrefix = ""
+			m.suggestionsList = nil
 		}
 	} else {
 		m.suggestionIndex = -1
 		m.suggestionPrefix = ""
+		m.suggestionsList = nil
 	}
 
 	// Output overlay for navigable command output
@@ -624,6 +807,8 @@ func (m *Model) View() string {
 		switch {
 		case strings.HasPrefix(m.outputLabel, "/login"):
 			header = "Select a provider — ↑↓ navigate, Enter to select:"
+		case strings.HasPrefix(m.outputLabel, "/logout"):
+			header = "Select a provider to logout — ↑↓ navigate, Enter to select:"
 		default:
 			header = fmt.Sprintf("  %s — ↑↓ navigate, Enter dismiss:", m.outputLabel)
 		}
@@ -631,6 +816,9 @@ func (m *Model) View() string {
 		b.WriteString("\n")
 		// Show only the visible portion (fit within available height)
 		availHeight := m.height - 12
+		if availHeight < 4 {
+			availHeight = 4
+		}
 		start := 0
 		end := len(m.outputLines)
 		if end-start > availHeight {
@@ -982,6 +1170,46 @@ func (m *Model) handleGhAuthResult(msg ghAuthResultMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// handleLogoutCommand processes /logout and /logout <provider>.
+// If called without args, shows stored providers as a navigable overlay.
+func (m *Model) handleLogoutCommand(text string) (tea.Model, tea.Cmd) {
+	parts := strings.SplitN(text, " ", 2)
+	args := ""
+	if len(parts) > 1 {
+		args = strings.TrimSpace(parts[1])
+	}
+
+	if args == "" {
+		// Show stored providers as a navigable overlay
+		stored, err := config.ListStoredProviders()
+		if err != nil {
+			m.addMessage("error", fmt.Sprintf("Failed to list stored providers: %v", err))
+			return m, nil
+		}
+		if len(stored) == 0 {
+			m.addMessage("system", "No stored credentials found.")
+			return m, nil
+		}
+		var lines []string
+		for _, p := range stored {
+			lines = append(lines, p)
+		}
+		m.outputLines = lines
+		m.outputIndex = 0
+		m.outputLabel = "/logout"
+		return m, nil
+	}
+
+	// /logout <provider> — remove directly
+	args = strings.ToLower(args)
+	if err := config.RemoveAPIKey(args); err != nil {
+		m.addMessage("error", fmt.Sprintf("Failed to remove key for %s: %v", args, err))
+	} else {
+		m.addMessage("system", fmt.Sprintf("✓ Removed stored key for %s", args))
+	}
+	return m, nil
+}
+
 // min returns the smaller of two ints.
 func min(a, b int) int {
 	if a < b {
@@ -1010,12 +1238,6 @@ func (m *Model) runAgentStream(prompt string) tea.Cmd {
 				if event.ToolCall != nil {
 					prog.Send(streamToolCallMsg{id: event.ToolCall.ID, name: event.ToolCall.Name})
 				}
-			}
-		}
-
-		m.agent.OnToolUse = func(toolCallID, name string, _ json.RawMessage) {
-			if prog != nil {
-				prog.Send(streamToolCallMsg{id: toolCallID, name: name})
 			}
 		}
 
@@ -1048,6 +1270,14 @@ func (m *Model) runAgentStream(prompt string) tea.Cmd {
 
 		// Run the agent in a goroutine — the callbacks will push messages to the TUI
 		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					if prog != nil {
+						prog.Send(streamErrorMsg{err: fmt.Errorf("agent panic: %v", r)})
+					}
+				}
+			}()
+
 			content, err := m.agent.RunStream(ctx, prompt)
 			if err != nil {
 				if prog != nil {
@@ -1119,6 +1349,7 @@ func (m *Model) dismissOutput(dismissed bool) {
 	m.loginState = loginNone
 	m.suggestionIndex = -1
 	m.suggestionPrefix = ""
+	m.suggestionsList = nil
 }
 
 // createProviderForKey creates an LLM provider for the given provider name and API key.
@@ -1126,7 +1357,7 @@ func (m *Model) createProviderForKey(name, apiKey string) llm.Provider {
 	switch name {
 	case "ollama":
 		model := m.cfg.Model
-		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" {
+		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" || model == "big-pickle" {
 			model = "llama3.2"
 		}
 		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama")
@@ -1184,17 +1415,29 @@ func (m *Model) rebuildModelOutput() {
 		return
 	}
 
-	// Filter: case-insensitive substring match on ID or Name
+	// Filter: match by model ID/name AND by provider name (shows all models under matching providers)
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("Filter: %s\n\n", string(m.input)))
+
+	// Pass 1: which providers match the filter string?
+	matchingProviders := map[string]bool{}
+	for _, e := range m.modelEntries {
+		if strings.Contains(strings.ToLower(e.Provider), filter) {
+			matchingProviders[e.Provider] = true
+		}
+	}
+
+	// Pass 2: include models that match individually OR whose provider matches
 	byProvider := map[string][]llm.ModelInfo{}
 	ordered := make([]string, 0, len(m.modelEntries))
 	seenProvider := map[string]bool{}
+	providerHasAnyModel := map[string]bool{}
 	hasModels := false
 	for _, e := range m.modelEntries {
-		match := strings.Contains(strings.ToLower(e.ID), filter) ||
+		providerMatch := matchingProviders[e.Provider]
+		modelMatch := strings.Contains(strings.ToLower(e.ID), filter) ||
 			(e.Name != "" && strings.Contains(strings.ToLower(e.Name), filter))
-		if !match {
+		if !providerMatch && !modelMatch {
 			continue
 		}
 		if !seenProvider[e.Provider] {
@@ -1202,6 +1445,7 @@ func (m *Model) rebuildModelOutput() {
 			ordered = append(ordered, e.Provider)
 		}
 		byProvider[e.Provider] = append(byProvider[e.Provider], e)
+		providerHasAnyModel[e.Provider] = true
 		hasModels = true
 	}
 	if hasModels {
@@ -1276,6 +1520,10 @@ func (m *Model) runShellCommandAsync(cmdText string) tea.Cmd {
 			err:     err,
 		}
 	}
+}
+
+func isWordChar(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
 }
 
 var ( _ = time.Now; _ = jsonMsg(nil) )

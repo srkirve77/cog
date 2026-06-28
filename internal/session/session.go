@@ -36,6 +36,7 @@ type Entry struct {
 	ToolCallID string          `json:"tool_call_id,omitempty"`
 	ToolName   string          `json:"tool_name,omitempty"`
 	ToolInput  json.RawMessage `json:"tool_input,omitempty"`
+	ToolCalls  []llm.ToolCall  `json:"tool_calls,omitempty"`
 	Metadata   map[string]any  `json:"metadata,omitempty"`
 	CreatedAt  time.Time       `json:"created_at"`
 	Tokens     int             `json:"tokens,omitempty"`
@@ -66,6 +67,17 @@ func NewSession(model, provider string) *Session {
 		Model:     model,
 		Provider:  provider,
 	}
+}
+
+// Clone creates a deep copy of the session with a new ID (for forking).
+func (s *Session) Clone() *Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	newS := NewSession(s.Model, s.Provider)
+	newS.Name = s.Name + " (fork)"
+	newS.entries = make([]Entry, len(s.entries))
+	copy(newS.entries, s.entries)
+	return newS
 }
 
 // AddEntry appends an entry to the session.
@@ -147,10 +159,12 @@ func (s *Session) ToMessages() ([]llm.Message, error) {
 				Content: e.Content,
 			})
 		case EntryAssistant:
-			// Check if this entry has tool calls encoded in content
 			msg := llm.Message{
 				Role:    llm.RoleAssistant,
 				Content: e.Content,
+			}
+			if len(e.ToolCalls) > 0 {
+				msg.ToolUse = e.ToolCalls
 			}
 			messages = append(messages, msg)
 		case EntryToolCall:

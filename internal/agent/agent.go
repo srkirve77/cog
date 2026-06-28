@@ -118,16 +118,20 @@ func (a *Agent) Run(ctx context.Context, prompt string) (string, error) {
 		choice := resp.Choices[0]
 
 		// Save assistant message
-		if choice.Message.Content != "" {
-			a.session.AddEntry(session.Entry{
-				Type:    session.EntryAssistant,
-				Role:    llm.RoleAssistant,
-				Content: choice.Message.Content,
-				Metadata: map[string]any{
-					"tokens": resp.Usage.OutputTokens,
-				},
-			})
+		assistantEntry := session.Entry{
+			Type:    session.EntryAssistant,
+			Role:    llm.RoleAssistant,
+			Content: choice.Message.Content,
 		}
+		if len(choice.ToolCalls) > 0 {
+			assistantEntry.ToolCalls = choice.ToolCalls
+		}
+		if resp.Usage.OutputTokens > 0 {
+			assistantEntry.Metadata = map[string]any{
+				"tokens": resp.Usage.OutputTokens,
+			}
+		}
+		a.session.AddEntry(assistantEntry)
 
 		if a.OnMessage != nil {
 			a.OnMessage("assistant", choice.Message.Content)
@@ -257,13 +261,17 @@ func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 			}
 		}
 
-		// Save assistant message
-		if assistantContent != "" {
-			a.session.AddEntry(session.Entry{
+		// Save assistant message (including any tool calls)
+		if assistantContent != "" || len(toolCalls) > 0 {
+			assistantEntry := session.Entry{
 				Type:    session.EntryAssistant,
 				Role:    llm.RoleAssistant,
 				Content: assistantContent,
-			})
+			}
+			if len(toolCalls) > 0 {
+				assistantEntry.ToolCalls = toolCalls
+			}
+			a.session.AddEntry(assistantEntry)
 		}
 
 		if a.OnMessage != nil {
@@ -376,7 +384,7 @@ func (a *Agent) createProviderFor(name, apiKey string) llm.Provider {
 	switch name {
 	case "ollama":
 		model := a.cfg.Model
-		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" {
+		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" || model == "big-pickle" {
 			model = "llama3.2"
 		}
 		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama")
@@ -410,6 +418,17 @@ func (a *Agent) Save() error {
 func (a *Agent) ResetSession() {
 	old := a.session
 	a.session = a.manager.Create(old.Model, old.Provider, "")
+	a.InitSystem()
+}
+
+// ForkSession clones the current session into a new one (for /fork command).
+func (a *Agent) ForkSession() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.session == nil {
+		return
+	}
+	a.session = a.session.Clone()
 	a.InitSystem()
 }
 

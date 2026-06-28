@@ -104,7 +104,6 @@ var noToolModels = map[string]bool{
 	// OpenCode Zen free/fast models without function calling
 	"deepseek-v4-flash-free": true,
 	"deepseek-v4-flash":      true,
-	"big-pickle":             true,
 }
 
 func knownModels(provider string) []ModelInfo {
@@ -238,10 +237,30 @@ func (p *OpenAIProvider) buildRequest(req *ChatRequest, stream bool) openai.Chat
 				Content: msg.Content,
 			})
 		case RoleAssistant:
-			openAIReq.Messages = append(openAIReq.Messages, openai.ChatCompletionMessage{
+			m := openai.ChatCompletionMessage{
 				Role:    openai.ChatMessageRoleAssistant,
 				Content: msg.Content,
-			})
+			}
+			if len(msg.ToolUse) > 0 {
+				tools := make([]openai.ToolCall, 0, len(msg.ToolUse))
+				for _, tc := range msg.ToolUse {
+					args := string(tc.Input)
+					// Validate that arguments are valid JSON
+					if args != "" && !json.Valid(tc.Input) {
+						args = "{}"
+					}
+					tools = append(tools, openai.ToolCall{
+						ID:   tc.ID,
+						Type: "function",
+						Function: openai.FunctionCall{
+							Name:      tc.Name,
+							Arguments: args,
+						},
+					})
+				}
+				m.ToolCalls = tools
+			}
+			openAIReq.Messages = append(openAIReq.Messages, m)
 		case RoleTool:
 			openAIReq.Messages = append(openAIReq.Messages, openai.ChatCompletionMessage{
 				Role:       openai.ChatMessageRoleTool,
@@ -306,7 +325,8 @@ func (p *OpenAIProvider) convertResponse(resp *openai.ChatCompletionResponse) *C
 		}
 
 		for _, tc := range choice.Message.ToolCalls {
-			inputJSON, _ := json.Marshal(tc.Function.Arguments)
+			// tc.Function.Arguments is already a JSON string — use raw bytes
+			inputJSON := json.RawMessage(tc.Function.Arguments)
 			c.ToolCalls = append(c.ToolCalls, ToolCall{
 				ID:    tc.ID,
 				Name:  tc.Function.Name,

@@ -101,9 +101,7 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 			provider = copilotProvider
 			providerErr = nil
 			cfg.Provider = "copilot"
-			if cfg.Model == "claude-sonnet-4-20250514" || cfg.Model == "" {
-				cfg.Model = "gpt-4o-copilot"
-			}
+			cfg.Model = "gpt-4o-copilot"
 		}
 	}
 
@@ -159,7 +157,7 @@ func createProvider() (llm.Provider, error) {
 		return llm.NewCopilotProvider(apiKey, cfg.Model)
 	case "ollama":
 		model := cfg.Model
-		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" {
+		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" || model == "big-pickle" {
 			model = "llama3.2"
 		}
 		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama"), nil

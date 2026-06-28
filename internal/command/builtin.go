@@ -13,6 +13,7 @@ import (
 // AgentRef provides agent access for commands that need it.
 type Agent interface {
 	ResetSession()
+	ForkSession()
 	Session() *session.Session
 	Provider() llm.Provider
 	SetModel(model string)
@@ -62,7 +63,7 @@ func RegisterBuiltin(reg *Registry) error {
 		},
 		{
 			Name:        "logout",
-			Description: "Remove stored API key: /logout <provider>",
+			Description: "Remove stored API key: /logout or /logout <provider>",
 			Handler:     logoutCmd,
 		},
 		{
@@ -240,9 +241,20 @@ func logoutCmd(ctx context.Context, args string) (string, error) {
 }
 
 func forkCmd(ctx context.Context, args string) (string, error) {
-	return "Fork not yet implemented.", nil
+	if AgentRef == nil {
+		return "No active session to fork.", nil
+	}
+	AgentRef.ForkSession()
+	return "✓ Session forked. New session created from current state.", nil
 }
 
 func compactCmd(ctx context.Context, args string) (string, error) {
-	return "Compact not yet implemented.", nil
+	if AgentRef == nil {
+		return "No active session to compact.", nil
+	}
+	s := AgentRef.Session()
+	if s.CompactMessages(32000) {
+		return "✓ Session compacted. Older messages summarized.", nil
+	}
+	return "Session is small enough, no compaction needed.", nil
 }
