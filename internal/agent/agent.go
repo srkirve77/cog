@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"github.com/shubhamkirve/cog/internal/command"
@@ -438,4 +439,57 @@ func (a *Agent) onError(err error) {
 	if a.OnError != nil {
 		a.OnError(err)
 	}
+}
+
+// RefreshAuth reloads credentials from ~/.cog-cli/agent/auth.json and updates
+// the active provider (token, model list, etc.). Returns a summary string.
+func (a *Agent) RefreshAuth() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var summary strings.Builder
+
+	// 1. Refresh github-copilot OAuth tokens and model list
+	if refresh, access, expires, modelIDs, ok := config.LoadOAuthTokens("github-copilot"); ok {
+		_ = refresh // refresh token may be useful later for auto-renew
+		_ = expires
+		summary.WriteString(fmt.Sprintf("github-copilot: token loaded (expires=%d)", expires))
+		if len(modelIDs) > 0 {
+			models := make([]llm.ModelInfo, 0, len(modelIDs))
+			for _, id := range modelIDs {
+				models = append(models, llm.ModelInfo{
+					ID:       id,
+					Name:     id,
+					Provider: "github-copilot",
+				})
+			}
+			// Update the current provider if it's github-copilot
+			if a.provider != nil && a.provider.Name() == "github-copilot" {
+				if cp, ok := a.provider.(*llm.CopilotProvider); ok {
+					cp.UpdateToken(access)
+					cp.SetModels(models)
+					summary.WriteString(fmt.Sprintf(", %d models cached", len(models)))
+				}
+			}
+		}
+		summary.WriteString("\n")
+	}
+
+	// 2. Refresh opencode API key
+	if key := a.cfg.ResolveAPIKeyWithAuth("opencode"); key != "" {
+		if a.provider == nil || a.provider.Name() != "opencode" {
+			// Re-create the provider if opencode is the active one
+			if a.cfg.Provider == "opencode" || a.cfg.Provider == "opencode-zen" {
+				if prov := a.createProviderFor("opencode", key); prov != nil {
+					a.provider = prov
+					summary.WriteString("opencode: provider re-created with API key\n")
+				}
+			}
+		}
+	}
+
+	if summary.Len() == 0 {
+		return "No stored credentials found in ~/.cog-cli/agent/auth.json."
+	}
+	return "✓ Refreshed from auth.json:\n" + summary.String()
 }

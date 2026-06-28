@@ -21,6 +21,8 @@ type Agent interface {
 	Config() *config.Config
 	// Providers returns provider instances for all configured providers.
 	Providers() []llm.Provider
+	// RefreshAuth reloads credentials from ~/.cog-cli/agent/auth.json and returns a summary.
+	RefreshAuth() string
 }
 
 var AgentRef Agent
@@ -82,6 +84,11 @@ func RegisterBuiltin(reg *Registry) error {
 			Name:        "thinking",
 			Description: "Set thinking mode: /thinking <off|low|medium|high>",
 			Handler:     thinkingCmd,
+		},
+		{
+			Name:        "refresh",
+			Description: "Reload credentials and model list from ~/.cog-cli/agent/auth.json",
+			Handler:     refreshCmd,
 		},
 	}
 
@@ -285,4 +292,11 @@ var thinkingCmd = func(ctx context.Context, args string) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid level %q — use: off, low, medium, or high", level)
 	}
+}
+
+var refreshCmd = func(ctx context.Context, args string) (string, error) {
+	if AgentRef == nil {
+		return "", fmt.Errorf("no agent available")
+	}
+	return AgentRef.RefreshAuth(), nil
 }

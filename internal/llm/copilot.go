@@ -18,9 +18,32 @@ import (
 // It uses the GitHub Copilot API which is OpenAI-compatible but requires
 // authentication via `gh auth token` and custom headers.
 type CopilotProvider struct {
-	client  *openai.Client
-	apiKey  string
-	model   string
+	client       *openai.Client
+	apiKey       string
+	model        string
+	modelsCache  []ModelInfo // cached model list; nil = fetch from API on demand
+}
+
+// SetModels caches a model list from auth.json so Models() returns these instead of calling the API.
+func (p *CopilotProvider) SetModels(models []ModelInfo) {
+	p.modelsCache = models
+}
+
+// UpdateToken recreates the provider's HTTP client with a new access token.
+func (p *CopilotProvider) UpdateToken(apiKey string) {
+	if apiKey == "" || apiKey == p.apiKey {
+		return
+	}
+	p.apiKey = apiKey
+	config := openai.DefaultConfig(apiKey)
+	config.BaseURL = "https://api.githubcopilot.com"
+	config.HTTPClient = &http.Client{
+		Timeout: 120 * time.Second,
+		Transport: &copilotTransport{
+			base: http.DefaultTransport,
+		},
+	}
+	p.client = openai.NewClientWithConfig(config)
 }
 
 // NewCopilotProvider creates a new GitHub Copilot provider.
@@ -102,6 +125,11 @@ func envOrEmpty(key string) string {
 func (p *CopilotProvider) Name() string { return "github-copilot" }
 
 func (p *CopilotProvider) Models(ctx context.Context) ([]ModelInfo, error) {
+	// Return cached models if available (set via /refresh or SetModels)
+	if p.modelsCache != nil {
+		return p.modelsCache, nil
+	}
+
 	// The Copilot API may serve models at different paths depending on the deployment.
 	// Try multiple common paths: /models, /v1/models.
 	baseURL := "https://api.githubcopilot.com"
