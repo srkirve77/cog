@@ -327,10 +327,11 @@ var copilotModelAliases = map[string]string{
 
 func (p *CopilotProvider) buildRequest(req *ChatRequest, stream bool) openai.ChatCompletionRequest {
 	openAIReq := openai.ChatCompletionRequest{
-		Model:       req.Model,
-		MaxTokens:   req.MaxTokens,
-		Temperature: float32(req.Temperature),
-		Stream:      stream,
+		Model:           req.Model,
+		MaxTokens:       req.MaxTokens,
+		Temperature:     float32(req.Temperature),
+		Stream:          stream,
+		ReasoningEffort: mapThinkingToReasoningEffort(req.Thinking),
 	}
 
 	if req.Model == "" {

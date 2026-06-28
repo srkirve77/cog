@@ -162,10 +162,11 @@ func (p *OpenAIProvider) buildRequest(req *ChatRequest, stream bool) openai.Chat
 	slog.Info(p.name+" sending chat", "model", model, "messages", len(req.Messages), "tools", len(req.Tools), "baseURL", p.baseURL)
 
 	openAIReq := openai.ChatCompletionRequest{
-		Model:       model,
-		MaxTokens:   req.MaxTokens,
-		Temperature: float32(req.Temperature),
-		Stream:      stream,
+		Model:           model,
+		MaxTokens:       req.MaxTokens,
+		Temperature:     float32(req.Temperature),
+		Stream:          stream,
+		ReasoningEffort: mapThinkingToReasoningEffort(req.Thinking),
 	}
 
 	// Convert messages
@@ -249,6 +250,17 @@ func (p *OpenAIProvider) buildRequest(req *ChatRequest, stream bool) openai.Chat
 	}
 
 	return openAIReq
+}
+
+// mapThinkingToReasoningEffort maps our thinking mode values ("off", "low", "medium", "high")
+// to OpenAI's reasoning_effort. Returns empty for "off" so the field is omitted from JSON.
+func mapThinkingToReasoningEffort(thinking string) string {
+	switch thinking {
+	case "low", "medium", "high":
+		return thinking
+	default:
+		return "" // "off" or empty → omit from request
+	}
 }
 
 func (p *OpenAIProvider) convertResponse(resp *openai.ChatCompletionResponse) *CompletionResponse {
