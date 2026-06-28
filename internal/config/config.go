@@ -90,6 +90,12 @@ func Load() (*Config, error) {
 		cfg.APIKey = os.ExpandEnv(cfg.APIKey)
 	}
 
+	// 4. Load persistent settings from ~/.cog-cli/agent/settings.json
+	//    (applied here so CLI flags in ApplyFlags can override)
+	if s, err := LoadSettings(); err == nil && s.ThinkingMode != "" {
+		cfg.Thinking = s.ThinkingMode
+	}
+
 	// 4. Resolve plugin dirs
 	var resolved []string
 	for _, d := range cfg.Plugins {

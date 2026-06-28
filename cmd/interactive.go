@@ -7,7 +7,6 @@ import (
 
 	"github.com/shubhamkirve/cog/internal/agent"
 	"github.com/shubhamkirve/cog/internal/command"
-	"github.com/shubhamkirve/cog/internal/config"
 	"github.com/shubhamkirve/cog/internal/llm"
 	"github.com/shubhamkirve/cog/internal/plugin"
 	"github.com/shubhamkirve/cog/internal/session"
@@ -110,11 +109,6 @@ func runInteractive(cmd *cobra.Command, args []string) error {
 	ag := agent.New(cfg, provider, toolReg, sess, sessMgr, cmdReg)
 	if err := ag.InitSystem(); err != nil {
 		slog.Warn("init system", "err", err)
-	}
-
-	// Load persistent settings from ~/.cog-cli/agent/settings.json
-	if s, err := config.LoadSettings(); err == nil && s.ThinkingMode != "" {
-		cfg.Thinking = s.ThinkingMode
 	}
 
 	// Load plugins
