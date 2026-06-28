@@ -431,6 +431,31 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.outputLabel = ""
 					return m, nil
 				}
+				// If this is a /thinking output, set the thinking level
+				if strings.HasPrefix(m.outputLabel, "/thinking") && selected != "" {
+					parts := strings.Fields(selected)
+					if len(parts) >= 1 {
+						level := strings.ToLower(parts[0])
+						switch level {
+						case "off", "low", "medium", "high":
+							if command.AgentRef != nil {
+								cfg := command.AgentRef.Config()
+								cfg.Thinking = level
+								// Persist
+								if s, err := config.LoadSettings(); err == nil {
+									s.ThinkingMode = level
+									config.SaveSettings(s)
+								}
+								m.addMessage("system", fmt.Sprintf("✓ Thinking mode set to: %s", level))
+							}
+						}
+					}
+					m.outputLines = nil
+					m.outputIndex = 0
+					m.outputLabel = ""
+					m.modelEntries = nil
+					return m, nil
+				}
 				// Default: dismiss and save the output as a message
 				m.addMessage("system", strings.Join(m.outputLines, "\n"))
 				m.outputLines = nil
