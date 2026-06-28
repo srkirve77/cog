@@ -154,7 +154,8 @@ func createProvider() (llm.Provider, error) {
 
 	switch cfg.Provider {
 	case "github-copilot", "copilot":
-		return llm.NewCopilotProvider(apiKey, cfg.Model)
+		// Pass empty string so NewCopilotProvider reads auth.json or falls back to gh
+		return llm.NewCopilotProvider("", cfg.Model)
 	case "ollama":
 		model := cfg.Model
 		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" || model == "big-pickle" {

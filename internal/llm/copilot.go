@@ -12,6 +12,7 @@ import (
 	"time"
 
 	openai "github.com/sashabaranov/go-openai"
+	"github.com/shubhamkirve/cog/internal/config"
 )
 
 // CopilotProvider implements the Provider interface for GitHub Copilot.
@@ -35,24 +36,34 @@ func (p *CopilotProvider) UpdateToken(apiKey string) {
 		return
 	}
 	p.apiKey = apiKey
-	config := openai.DefaultConfig(apiKey)
-	config.BaseURL = "https://api.githubcopilot.com"
-	config.HTTPClient = &http.Client{
+	openAICfg := openai.DefaultConfig(apiKey)
+	openAICfg.BaseURL = "https://api.githubcopilot.com"
+	openAICfg.HTTPClient = &http.Client{
 		Timeout: 120 * time.Second,
 		Transport: &copilotTransport{
 			base: http.DefaultTransport,
 		},
 	}
-	p.client = openai.NewClientWithConfig(config)
+	p.client = openai.NewClientWithConfig(openAICfg)
 }
 
 // NewCopilotProvider creates a new GitHub Copilot provider.
 // It auto-detects the API key from:
-//  1. The provided apiKey parameter
-//  2. The GITHUB_COPILOT_API_KEY env var
-//  3. The `gh auth token` command output
+//  1. The OAuth access token stored in ~/.cog-cli/agent/auth.json (github-copilot)
+//  2. The provided apiKey parameter
+//  3. The GITHUB_COPILOT_API_KEY env var
+//  4. The `gh auth token` command output
 func NewCopilotProvider(apiKey string, model string) (*CopilotProvider, error) {
 	key := apiKey
+
+	// 1. Try auth.json OAuth tokens first
+	if key == "" {
+		if _, access, _, _, ok := config.LoadOAuthTokens("github-copilot"); ok && access != "" {
+			key = access
+		}
+	}
+
+	// 2. Fall back to gh auth token
 	if key == "" {
 		key = resolveCopilotKey()
 	}
@@ -60,21 +71,36 @@ func NewCopilotProvider(apiKey string, model string) (*CopilotProvider, error) {
 		return nil, fmt.Errorf("no GitHub Copilot token found: set GITHUB_COPILOT_API_KEY env var or run 'gh auth login'")
 	}
 
-	config := openai.DefaultConfig(key)
-	config.BaseURL = "https://api.githubcopilot.com"
-	config.HTTPClient = &http.Client{
+	openAICfg := openai.DefaultConfig(key)
+	openAICfg.BaseURL = "https://api.githubcopilot.com"
+	openAICfg.HTTPClient = &http.Client{
 		Timeout: 120 * time.Second,
 		Transport: &copilotTransport{
 			base: http.DefaultTransport,
 		},
 	}
 
-	client := openai.NewClientWithConfig(config)
-	return &CopilotProvider{
+	client := openai.NewClientWithConfig(openAICfg)
+	p := &CopilotProvider{
 		client: client,
 		apiKey: key,
 		model:  model,
-	}, nil
+	}
+
+	// Pre-cache models from auth.json if available
+	if _, _, _, modelIDs, ok := config.LoadOAuthTokens("github-copilot"); ok && len(modelIDs) > 0 {
+		models := make([]ModelInfo, 0, len(modelIDs))
+		for _, id := range modelIDs {
+			models = append(models, ModelInfo{
+				ID:       id,
+				Name:     id,
+				Provider: "github-copilot",
+			})
+		}
+		p.SetModels(models)
+	}
+
+	return p, nil
 }
 
 // copilotTransport adds the required GitHub Copilot headers to every request.

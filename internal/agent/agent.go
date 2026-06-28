@@ -400,7 +400,8 @@ func (a *Agent) createProviderFor(name, apiKey string) llm.Provider {
 		}
 		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama")
 	case "github-copilot", "copilot":
-		p, _ := llm.NewCopilotProvider(apiKey, a.cfg.Model)
+		// Pass empty string so NewCopilotProvider reads auth.json or falls back to gh
+		p, _ := llm.NewCopilotProvider("", a.cfg.Model)
 		return p
 	case "opencode", "opencode-zen":
 		if apiKey == "" {
@@ -448,48 +449,83 @@ func (a *Agent) RefreshAuth() string {
 	defer a.mu.Unlock()
 
 	var summary strings.Builder
+	hadAny := false
 
-	// 1. Refresh github-copilot OAuth tokens and model list
-	if refresh, access, expires, modelIDs, ok := config.LoadOAuthTokens("github-copilot"); ok {
-		_ = refresh // refresh token may be useful later for auto-renew
-		_ = expires
-		summary.WriteString(fmt.Sprintf("github-copilot: token loaded (expires=%d)", expires))
-		if len(modelIDs) > 0 {
-			models := make([]llm.ModelInfo, 0, len(modelIDs))
-			for _, id := range modelIDs {
-				models = append(models, llm.ModelInfo{
-					ID:       id,
-					Name:     id,
-					Provider: "github-copilot",
-				})
-			}
-			// Update the current provider if it's github-copilot
-			if a.provider != nil && a.provider.Name() == "github-copilot" {
-				if cp, ok := a.provider.(*llm.CopilotProvider); ok {
-					cp.UpdateToken(access)
-					cp.SetModels(models)
-					summary.WriteString(fmt.Sprintf(", %d models cached", len(models)))
-				}
-			}
-		}
-		summary.WriteString("\n")
+	// List all stored providers from the auth file
+	stored, err := config.ListStoredProviders()
+	if err != nil {
+		return fmt.Sprintf("Error reading auth.json: %v", err)
 	}
-
-	// 2. Refresh opencode API key
-	if key := a.cfg.ResolveAPIKeyWithAuth("opencode"); key != "" {
-		if a.provider == nil || a.provider.Name() != "opencode" {
-			// Re-create the provider if opencode is the active one
-			if a.cfg.Provider == "opencode" || a.cfg.Provider == "opencode-zen" {
-				if prov := a.createProviderFor("opencode", key); prov != nil {
-					a.provider = prov
-					summary.WriteString("opencode: provider re-created with API key\n")
-				}
-			}
-		}
-	}
-
-	if summary.Len() == 0 {
+	if len(stored) == 0 {
 		return "No stored credentials found in ~/.cog-cli/agent/auth.json."
 	}
+
+	summary.WriteString("Found credentials in auth.json:\n")
+
+	for _, name := range stored {
+		switch name {
+		case "github-copilot":
+			if refresh, access, expires, modelIDs, ok := config.LoadOAuthTokens("github-copilot"); ok {
+				hadAny = true
+				summary.WriteString(fmt.Sprintf("  github-copilot: OAuth token (expires=%d)", expires))
+				if len(modelIDs) > 0 {
+					summary.WriteString(fmt.Sprintf(", %d models available", len(modelIDs)))
+					// Update the current provider if it's github-copilot
+					if a.provider != nil && a.provider.Name() == "github-copilot" {
+						if cp, ok := a.provider.(*llm.CopilotProvider); ok {
+							cp.UpdateToken(access)
+							models := make([]llm.ModelInfo, 0, len(modelIDs))
+							for _, id := range modelIDs {
+								models = append(models, llm.ModelInfo{
+									ID:       id,
+									Name:     id,
+									Provider: "github-copilot",
+								})
+							}
+							cp.SetModels(models)
+							summary.WriteString(" — cached in active provider")
+						}
+					}
+				}
+				summary.WriteString("\n")
+
+				// Use refreshed access token if gh auth token is stale
+				_ = refresh
+			}
+
+		case "opencode":
+			key, err := config.LoadAPIKey("opencode")
+			if err == nil && key != "" {
+				hadAny = true
+				summary.WriteString(fmt.Sprintf("  opencode: API key found (%.20s...)\n", key))
+				// Re-create the provider if opencode is active and needs updating
+				if a.provider != nil && a.provider.Name() == "opencode" {
+					// Provider already active with the key — nothing to do
+				} else if a.cfg.Provider == "opencode" || a.cfg.Provider == "opencode-zen" {
+					if prov := a.createProviderFor("opencode", key); prov != nil {
+						a.provider = prov
+						summary.WriteString("  → provider re-created\n")
+					}
+				}
+			}
+
+		case "ollama":
+			hadAny = true
+			summary.WriteString("  ollama: local (no credentials needed)\n")
+
+		default:
+			// Unknown provider type in auth file — just note it
+			if key, err := config.LoadAPIKey(name); err == nil && key != "" {
+				hadAny = true
+				summary.WriteString(fmt.Sprintf("  %s: API key stored\n", name))
+			}
+		}
+	}
+
+	if !hadAny {
+		// This shouldn't happen since we already checked len(stored) > 0
+		return "No recognizable credentials found in auth.json."
+	}
+
 	return "✓ Refreshed from auth.json:\n" + summary.String()
 }

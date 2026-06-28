@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1095,13 +1096,23 @@ func (m *Model) runGhVerify() tea.Cmd {
 			}
 		}
 
-		if storeErr := config.StoreAPIKey("github-copilot", "gh_cli"); storeErr != nil {
+		// Store the actual token as OAuth so NewCopilotProvider can use it directly
+		// without needing `gh` CLI at runtime.
+		if storeErr := config.StoreOAuthTokens("github-copilot", "", token, 0, nil); storeErr != nil {
 			return ghAuthResultMsg{
 				step:   "verify",
 				output: fmt.Sprintf("Token retrieved but failed to save config: %v", storeErr),
 				err:    storeErr,
 			}
 		}
+
+		// Try to fetch model IDs from the Copilot API and store them
+		go func() {
+			models := fetchCopilotModels(token)
+			if len(models) > 0 {
+				config.StoreOAuthTokens("github-copilot", "", token, 0, models)
+			}
+		}()
 
 		return ghAuthResultMsg{
 			step:   "verify",
@@ -1148,7 +1159,7 @@ func (m *Model) handleGhAuthResult(msg ghAuthResultMsg) (tea.Model, tea.Cmd) {
 		m.providerErr = nil
 		// Swap active provider to github-copilot
 		if m.agent != nil {
-			if p := m.createProviderForKey("github-copilot", "gh_cli"); p != nil {
+			if p := m.createProviderForKey("github-copilot", ""); p != nil {
 				m.agent.SetProvider(p)
 				m.cfg.Provider = "github-copilot"
 			}
@@ -1406,7 +1417,8 @@ func (m *Model) createProviderForKey(name, apiKey string) llm.Provider {
 		}
 		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama")
 	case "github-copilot", "copilot":
-		p, _ := llm.NewCopilotProvider(apiKey, m.cfg.Model)
+		// Pass empty string so NewCopilotProvider reads auth.json or falls back to gh
+		p, _ := llm.NewCopilotProvider("", m.cfg.Model)
 		return p
 	case "opencode", "opencode-zen":
 		if apiKey == "" {
@@ -1609,6 +1621,54 @@ func nextSelectableLine(lines []string, current int, modelOverlay bool) int {
 	}
 	// All remaining lines are blank — stay on current position
 	return current
+}
+
+// fetchCopilotModels tries to fetch model IDs from the Copilot API using the given token.
+// Returns nil on failure (e.g., API not available yet).
+func fetchCopilotModels(token string) []string {
+	client := &http.Client{Timeout: 10 * time.Second}
+	urls := []string{
+		"https://api.githubcopilot.com/models",
+		"https://api.githubcopilot.com/v1/models",
+	}
+	for _, url := range urls {
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Copilot-Integration-Id", "cog")
+		req.Header.Set("User-Agent", "github.com/shubhamkirve/cog")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			continue
+		}
+
+		var result struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			continue
+		}
+
+		ids := make([]string, 0, len(result.Data))
+		for _, m := range result.Data {
+			if m.ID != "" {
+				ids = append(ids, m.ID)
+			}
+		}
+		return ids
+	}
+	return nil
 }
 
 var ( _ = time.Now; _ = jsonMsg(nil) )
