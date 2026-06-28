@@ -24,39 +24,37 @@ type Agent struct {
 	session   *session.Session
 	manager   *session.Manager
 	cmdReg    *command.Registry
-	ctxLoader *projectctx.Loader
 	system    string
 
 	mu sync.Mutex
 
-	// Callbacks for UI updates
-	OnStream  func(event llm.StreamEvent)
-	OnMessage func(role string, content string)
-	OnToolUse func(toolCallID, name string, input json.RawMessage)
+	// Callbacks for streaming events
+	OnStream     func(event llm.StreamEvent)
+	OnMessage    func(role, content string)
+	OnDone       func(usage llm.Usage)
+	OnToolUse    func(toolCallID, name string, input json.RawMessage)
 	OnToolResult func(toolCallID string, result *tool.Result, err error)
-	OnDone    func(usage llm.Usage)
-	OnError   func(err error)
+	OnError      func(err error)
 }
 
-// New creates a new agent with the given configuration.
+// New creates a new Agent.
 func New(cfg *config.Config, provider llm.Provider, toolReg *tool.Registry, sess *session.Session, mgr *session.Manager, cmdReg *command.Registry) *Agent {
 	return &Agent{
-		cfg:       cfg,
-		provider:  provider,
-		tools:     toolReg,
-		session:   sess,
-		manager:   mgr,
-		cmdReg:    cmdReg,
-		ctxLoader: projectctx.NewLoader(),
-		system:    "",
+		cfg:      cfg,
+		provider: provider,
+		tools:    toolReg,
+		session:  sess,
+		manager:  mgr,
+		cmdReg:   cmdReg,
 	}
 }
 
 // InitSystem builds the system prompt from context files.
 func (a *Agent) InitSystem() error {
-	ctxContent, err := a.ctxLoader.Load()
+	loader := projectctx.NewLoader()
+	ctxContent, err := loader.Load()
 	if err != nil {
-		slog.Warn("load context", "err", err)
+		ctxContent = ""
 	}
 	a.system = projectctx.SystemPrompt(ctxContent)
 	return nil
@@ -77,17 +75,14 @@ func (a *Agent) Run(ctx context.Context, prompt string) (string, error) {
 		return "", fmt.Errorf("no LLM provider configured: set an API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, etc.)")
 	}
 
-	// Add user message to session
 	a.session.AddEntry(session.Entry{
 		Type:    session.EntryUser,
 		Role:    llm.RoleUser,
 		Content: prompt,
 	})
 
-	// Main loop
 	maxTurns := 50
 	for turn := 0; turn < maxTurns; turn++ {
-		// Build request
 		messages, err := a.session.ToMessages()
 		if err != nil {
 			return "", fmt.Errorf("build messages: %w", err)
@@ -118,16 +113,20 @@ func (a *Agent) Run(ctx context.Context, prompt string) (string, error) {
 		choice := resp.Choices[0]
 
 		// Save assistant message
-		if choice.Message.Content != "" {
-			a.session.AddEntry(session.Entry{
-				Type:    session.EntryAssistant,
-				Role:    llm.RoleAssistant,
-				Content: choice.Message.Content,
-				Metadata: map[string]any{
-					"tokens": resp.Usage.OutputTokens,
-				},
-			})
+		assistantEntry := session.Entry{
+			Type:    session.EntryAssistant,
+			Role:    llm.RoleAssistant,
+			Content: choice.Message.Content,
 		}
+		if len(choice.ToolCalls) > 0 {
+			assistantEntry.ToolCalls = choice.ToolCalls
+		}
+		if resp.Usage.OutputTokens > 0 {
+			assistantEntry.Metadata = map[string]any{
+				"tokens": resp.Usage.OutputTokens,
+			}
+		}
+		a.session.AddEntry(assistantEntry)
 
 		if a.OnMessage != nil {
 			a.OnMessage("assistant", choice.Message.Content)
@@ -233,6 +232,7 @@ func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 		var toolCalls []llm.ToolCall
 		var finalUsage llm.Usage
 
+	streamLoop:
 		for event := range stream {
 			if a.OnStream != nil {
 				a.OnStream(event)
@@ -253,17 +253,27 @@ func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 				}
 			case "error":
 				a.onError(fmt.Errorf("%s", event.Error))
+				if turn > 0 {
+					// Subsequent turn failed (e.g. tool result rejected by API)
+					// Gracefully return content from previous turns
+					slog.Debug("stream error on subsequent turn, returning partial content", "turn", turn, "error", event.Error)
+					break streamLoop
+				}
 				return "", fmt.Errorf("stream error: %s", event.Error)
 			}
 		}
 
-		// Save assistant message
-		if assistantContent != "" {
-			a.session.AddEntry(session.Entry{
+		// Save assistant message (including any tool calls)
+		if assistantContent != "" || len(toolCalls) > 0 {
+			assistantEntry := session.Entry{
 				Type:    session.EntryAssistant,
 				Role:    llm.RoleAssistant,
 				Content: assistantContent,
-			})
+			}
+			if len(toolCalls) > 0 {
+				assistantEntry.ToolCalls = toolCalls
+			}
+			a.session.AddEntry(assistantEntry)
 		}
 
 		if a.OnMessage != nil {
@@ -279,9 +289,6 @@ func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 
 		for _, tc := range toolCalls {
 			slog.Debug("tool call", "name", tc.Name, "id", tc.ID)
-			if a.OnToolUse != nil {
-				a.OnToolUse(tc.ID, tc.Name, tc.Input)
-			}
 
 			result, err := a.tools.Execute(ctx, tc.Name, tc.Input)
 			if err != nil {
@@ -332,17 +339,28 @@ func (a *Agent) Provider() llm.Provider {
 	return a.provider
 }
 
-// SetProvider updates the LLM provider used by this agent.
+// Config returns the agent's configuration (allows runtime mutation of settings).
+func (a *Agent) Config() *config.Config {
+	return a.cfg
+}
+
+// SetProvider replaces the LLM provider at runtime (after /login).
 func (a *Agent) SetProvider(p llm.Provider) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.provider = p
 }
 
-// Providers returns provider instances for all configured providers.
-func (a *Agent) Providers() []llm.Provider {
+// SetModel updates the model in the agent's config. Takes effect immediately.
+func (a *Agent) SetModel(model string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.cfg.Model = model
+	a.session.Model = model
+}
+
+// Providers returns current provider + any other configured providers with valid keys.
+func (a *Agent) Providers() []llm.Provider {
 	var providers []llm.Provider
 	seen := map[string]bool{}
 	// Include the current provider first
@@ -376,7 +394,7 @@ func (a *Agent) createProviderFor(name, apiKey string) llm.Provider {
 	switch name {
 	case "ollama":
 		model := a.cfg.Model
-		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" {
+		if model == "" || model == "claude-sonnet-4-20250514" || model == "gpt-4o-copilot" || model == "big-pickle" {
 			model = "llama3.2"
 		}
 		return llm.NewOpenAIProvider(apiKey, "http://localhost:11434/v1", model, "ollama")
@@ -393,14 +411,6 @@ func (a *Agent) createProviderFor(name, apiKey string) llm.Provider {
 	}
 }
 
-// SetModel updates the model in the agent's config. Takes effect immediately.
-func (a *Agent) SetModel(model string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cfg.Model = model
-	a.session.Model = model
-}
-
 // Save persists the session to disk.
 func (a *Agent) Save() error {
 	return a.manager.Save(a.session)
@@ -410,6 +420,17 @@ func (a *Agent) Save() error {
 func (a *Agent) ResetSession() {
 	old := a.session
 	a.session = a.manager.Create(old.Model, old.Provider, "")
+	a.InitSystem()
+}
+
+// ForkSession clones the current session into a new one (for /fork command).
+func (a *Agent) ForkSession() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.session == nil {
+		return
+	}
+	a.session = a.session.Clone()
 	a.InitSystem()
 }
 

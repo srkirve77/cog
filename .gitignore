@@ -24,6 +24,7 @@ vendor/
 *.out
 *.test
 *.prof
+launch.json
 
 # Cog local (sessions, auth.json, config)
 .cog/

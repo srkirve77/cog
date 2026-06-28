@@ -25,9 +25,9 @@ type CopilotProvider struct {
 
 // NewCopilotProvider creates a new GitHub Copilot provider.
 // It auto-detects the API key from:
-//   1. The provided apiKey parameter
-//   2. The GITHUB_COPILOT_API_KEY env var
-//   3. The `gh auth token` command output
+//  1. The provided apiKey parameter
+//  2. The GITHUB_COPILOT_API_KEY env var
+//  3. The `gh auth token` command output
 func NewCopilotProvider(apiKey string, model string) (*CopilotProvider, error) {
 	key := apiKey
 	if key == "" {
@@ -102,25 +102,64 @@ func envOrEmpty(key string) string {
 func (p *CopilotProvider) Name() string { return "copilot" }
 
 func (p *CopilotProvider) Models(ctx context.Context) ([]ModelInfo, error) {
-	// Fetch models from Copilot API
-	models, err := p.client.ListModels(ctx)
-	if err != nil {
-		// Fallback to known models if API fails
-		return []ModelInfo{
-			{ID: "gpt-4o-copilot", Name: "GPT-4o (GitHub Copilot)", Provider: "copilot"},
-			{ID: "claude-sonnet-copilot", Name: "Claude Sonnet (GitHub Copilot)", Provider: "copilot"},
-			{ID: "gemini-copilot", Name: "Gemini (GitHub Copilot)", Provider: "copilot"},
-		}, nil
+	// The Copilot API may serve models at different paths depending on the deployment.
+	// Try multiple common paths: /models, /v1/models.
+	baseURL := "https://api.githubcopilot.com"
+	paths := []string{
+		baseURL + "/models",
+		baseURL + "/v1/models",
 	}
-	result := make([]ModelInfo, 0, len(models.Models))
-	for _, m := range models.Models {
-		result = append(result, ModelInfo{
-			ID:       m.ID,
-			Name:     m.ID,
-			Provider: "copilot",
-		})
+	var lastErr error
+	for _, url := range paths {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+p.apiKey)
+		req.Header.Set("Content-Type", "application/json")
+		// Also send Copilot-specific headers so the API recognizes us
+		req.Header.Set("Copilot-Integration-Id", "cog")
+		req.Header.Set("User-Agent", "github.com/shubhamkirve/cog")
+		req.Header.Set("Editor-Version", "cog/0.1.0")
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("%s returned status %d", url, resp.StatusCode)
+			continue
+		}
+
+		var result struct {
+			Data []struct {
+				ID      string `json:"id"`
+				Object  string `json:"object"`
+				Created int64  `json:"created"`
+				OwnedBy string `json:"owned_by"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			lastErr = fmt.Errorf("decode models from %s: %w", url, err)
+			continue
+		}
+
+		models := make([]ModelInfo, 0, len(result.Data))
+		for _, m := range result.Data {
+			models = append(models, ModelInfo{
+				ID:       m.ID,
+				Name:     m.ID,
+				Provider: "copilot",
+			})
+		}
+		return models, nil
 	}
-	return result, nil
+	slog.Debug("copilot: all model endpoints failed", "err", lastErr)
+	return nil, fmt.Errorf("list models: %w", lastErr)
 }
 
 func (p *CopilotProvider) Chat(ctx context.Context, req *ChatRequest) (*CompletionResponse, error) {
@@ -130,7 +169,15 @@ func (p *CopilotProvider) Chat(ctx context.Context, req *ChatRequest) (*Completi
 
 	resp, err := p.client.CreateChatCompletion(ctx, openAIReq)
 	if err != nil {
-		return nil, fmt.Errorf("copilot: %w", err)
+		// Some Copilot models reject the tools field. Retry without tools.
+		if len(openAIReq.Tools) > 0 {
+			slog.Debug("copilot chat: retrying without tools", "err", err)
+			openAIReq.Tools = nil
+			resp, err = p.client.CreateChatCompletion(ctx, openAIReq)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("copilot: %w", err)
+		}
 	}
 
 	return p.convertResponse(&resp), nil
@@ -145,14 +192,25 @@ func (p *CopilotProvider) ChatStream(ctx context.Context, req *ChatRequest) (<-c
 
 		stream, err := p.client.CreateChatCompletionStream(ctx, openAIReq)
 		if err != nil {
-			ch <- StreamEvent{Type: "error", Error: err.Error()}
-			return
+			// Some Copilot-proxied models (Claude, Gemini, etc.) reject the tools
+			// field entirely. Retry once without tools so they can still answer.
+			if len(openAIReq.Tools) > 0 {
+				slog.Debug("copilot: retrying without tools", "err", err)
+				openAIReq.Tools = nil
+				stream, err = p.client.CreateChatCompletionStream(ctx, openAIReq)
+			}
+			if err != nil {
+				ch <- StreamEvent{Type: "error", Error: err.Error()}
+				return
+			}
 		}
 		defer stream.Close()
 
 		for {
 			response, err := stream.Recv()
 			if err != nil {
+				// Send a proper error event instead of silently dropping it
+				ch <- StreamEvent{Type: "error", Error: fmt.Sprintf("copilot stream: %v", err)}
 				break
 			}
 
@@ -197,6 +255,14 @@ func (p *CopilotProvider) ChatStream(ctx context.Context, req *ChatRequest) (<-c
 	return ch, nil
 }
 
+// copilotModelAliases maps model ID variants to their canonical chat-API names.
+// The Copilot chat API often expects the plain model name without "-copilot" suffix.
+var copilotModelAliases = map[string]string{
+	"gpt-4o-copilot":       "gpt-4o",
+	"claude-sonnet-copilot": "claude-3.5-sonnet",
+	"gemini-copilot":       "gemini-2.0-flash-001",
+}
+
 func (p *CopilotProvider) buildRequest(req *ChatRequest, stream bool) openai.ChatCompletionRequest {
 	openAIReq := openai.ChatCompletionRequest{
 		Model:       req.Model,
@@ -209,7 +275,13 @@ func (p *CopilotProvider) buildRequest(req *ChatRequest, stream bool) openai.Cha
 		openAIReq.Model = p.model
 	}
 	if openAIReq.Model == "" {
-		openAIReq.Model = "gpt-4o-copilot"
+		openAIReq.Model = "gpt-4o"
+	}
+
+	// Map model aliases to canonical IDs the Copilot API understands
+	if canonical, ok := copilotModelAliases[openAIReq.Model]; ok {
+		slog.Debug("copilot: mapping model", "from", openAIReq.Model, "to", canonical)
+		openAIReq.Model = canonical
 	}
 
 	for _, msg := range req.Messages {
@@ -225,10 +297,30 @@ func (p *CopilotProvider) buildRequest(req *ChatRequest, stream bool) openai.Cha
 				Content: msg.Content,
 			})
 		case RoleAssistant:
-			openAIReq.Messages = append(openAIReq.Messages, openai.ChatCompletionMessage{
+			m := openai.ChatCompletionMessage{
 				Role:    openai.ChatMessageRoleAssistant,
 				Content: msg.Content,
-			})
+			}
+			if len(msg.ToolUse) > 0 {
+				tools := make([]openai.ToolCall, 0, len(msg.ToolUse))
+				for _, tc := range msg.ToolUse {
+					args := string(tc.Input)
+					// Validate that arguments are valid JSON
+					if args != "" && !json.Valid(tc.Input) {
+						args = "{}"
+					}
+					tools = append(tools, openai.ToolCall{
+						ID:   tc.ID,
+						Type: "function",
+						Function: openai.FunctionCall{
+							Name:      tc.Name,
+							Arguments: args,
+						},
+					})
+				}
+				m.ToolCalls = tools
+			}
+			openAIReq.Messages = append(openAIReq.Messages, m)
 		case RoleTool:
 			openAIReq.Messages = append(openAIReq.Messages, openai.ChatCompletionMessage{
 				Role:       openai.ChatMessageRoleTool,
@@ -275,7 +367,8 @@ func (p *CopilotProvider) convertResponse(resp *openai.ChatCompletionResponse) *
 		}
 
 		for _, tc := range choice.Message.ToolCalls {
-			inputJSON, _ := json.Marshal(tc.Function.Arguments)
+			// tc.Function.Arguments is already a JSON string — use raw bytes
+			inputJSON := json.RawMessage(tc.Function.Arguments)
 			c.ToolCalls = append(c.ToolCalls, ToolCall{
 				ID:    tc.ID,
 				Name:  tc.Function.Name,

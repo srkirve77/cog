@@ -48,8 +48,8 @@ type SessionConfig struct {
 func DefaultConfig() *Config {
 	home, _ := os.UserHomeDir()
 	return &Config{
-		Provider: "anthropic",
-		Model:    "claude-sonnet-4-20250514",
+		Provider: "opencode-zen",
+		Model:    "big-pickle",
 		Thinking: "medium",
 		Tools:    []string{"read", "write", "edit", "bash", "grep", "find", "ls"},
 		Plugins:  []string{filepath.Join(home, ".cog", "plugins"), ".cog/plugins"},

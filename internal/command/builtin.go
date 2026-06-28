@@ -16,8 +16,6 @@ type Agent interface {
 	Session() *session.Session
 	Provider() llm.Provider
 	SetModel(model string)
-	// Providers returns provider instances for all configured providers.
-	Providers() []llm.Provider
 }
 
 var AgentRef Agent
@@ -109,47 +107,31 @@ func modelCmd(ctx context.Context, args string) (string, error) {
 		return fmt.Sprintf("✓ Switched to model: %s", args), nil
 	}
 
-	// /model with no args — fetch models from all configured providers
-	if AgentRef == nil {
-		return "No provider configured. Use /login to set up a provider.", nil
-	}
-
-	providers := AgentRef.Providers()
-	if len(providers) == 0 {
-		return "No provider configured. Use /login to set up a provider.", nil
-	}
-
-	var b strings.Builder
-	b.WriteString("Available models:\n\n")
-
-	hasModels := false
-	for _, provider := range providers {
-		models, err := provider.Models(ctx)
-		if err != nil {
-			continue
-		}
-		if len(models) == 0 {
-			continue
-		}
-		hasModels = true
-		b.WriteString(fmt.Sprintf("  %s:\n", provider.Name()))
-		for _, m := range models {
-			name := m.Name
-			if name == "" {
-				name = m.ID
+	// /model with no args — fetch live models from the current provider
+	if AgentRef != nil {
+		provider := AgentRef.Provider()
+		if provider != nil {
+			models, err := provider.Models(ctx)
+			if err == nil && len(models) > 0 {
+				var b strings.Builder
+				b.WriteString(fmt.Sprintf("Available models for %s:\n\n", provider.Name()))
+				for _, m := range models {
+					name := m.Name
+					if name == "" {
+						name = m.ID
+					}
+					b.WriteString(fmt.Sprintf("  %-45s %s\n", m.ID, name))
+				}
+				b.WriteString("\nUsage: /model <model-name>\n")
+				return b.String(), nil
 			}
-			b.WriteString(fmt.Sprintf("    %-40s %s\n", m.ID, name))
+			if err != nil {
+				return fmt.Sprintf("Could not fetch models: %v\n\nMake sure your provider is configured correctly with /login.", err), nil
+			}
 		}
-		b.WriteString("\n")
 	}
 
-	if !hasModels {
-		return "Could not fetch models from any configured provider. Make sure your API keys are set correctly via /login.", nil
-	}
-
-	b.WriteString("Usage: /model <model-name>  to switch model\n")
-	b.WriteString("  e.g. /model gpt-4o\n")
-	return b.String(), nil
+	return "No provider configured. Use /login to set up a provider.", nil
 }
 
 func clearCmd(ctx context.Context, args string) (string, error) {

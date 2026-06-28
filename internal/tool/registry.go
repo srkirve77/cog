@@ -116,8 +116,13 @@ func (r *Registry) Execute(ctx context.Context, name string, paramsJSON json.Raw
 		return nil, fmt.Errorf("tool %q not found", name)
 	}
 	var params map[string]any
-	if err := json.Unmarshal(paramsJSON, &params); err != nil {
-		return nil, fmt.Errorf("tool %q: invalid params: %w", name, err)
+	if len(paramsJSON) > 0 {
+		if err := json.Unmarshal(paramsJSON, &params); err != nil {
+			// Malformed JSON — fall back to empty params (tools use their own defaults)
+			params = make(map[string]any)
+		}
+	} else {
+		params = make(map[string]any)
 	}
 	return t.Execute(ctx, params)
 }

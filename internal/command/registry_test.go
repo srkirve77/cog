@@ -140,7 +140,7 @@ func TestRegisterBuiltin(t *testing.T) {
 		t.Fatalf("RegisterBuiltin: %v", err)
 	}
 
-	expected := []string{"clear", "compact", "exit", "fork", "help", "login", "logout", "model", "quit", "session"}
+	expected := []string{"clear", "compact", "exit", "fork", "help", "login", "logout", "model", "quit", "session", "thinking"}
 	names := reg.ListNames()
 	if len(names) != len(expected) {
 		t.Errorf("got %d commands, want %d: %v", len(names), len(expected), names)
