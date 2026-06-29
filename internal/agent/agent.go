@@ -208,6 +208,8 @@ func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 	})
 
 	maxTurns := 50
+	consecutiveToolErrors := 0
+streamLoop:
 	for turn := 0; turn < maxTurns; turn++ {
 		messages, err := a.session.ToMessages()
 		if err != nil {
@@ -233,7 +235,6 @@ func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 		var toolCalls []llm.ToolCall
 		var finalUsage llm.Usage
 
-	streamLoop:
 		for event := range stream {
 			if a.OnStream != nil {
 				a.OnStream(event)
@@ -288,6 +289,8 @@ func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 			return assistantContent, nil
 		}
 
+		// Check for consecutive tool errors — break out if model keeps failing
+		allErrors := true
 		for _, tc := range toolCalls {
 			slog.Debug("tool call", "name", tc.Name, "id", tc.ID)
 
@@ -305,6 +308,7 @@ func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 				}
 				continue
 			}
+			allErrors = false
 
 			resultText := ""
 			for _, block := range result.Content {
@@ -324,6 +328,19 @@ func (a *Agent) RunStream(ctx context.Context, prompt string) (string, error) {
 			if a.OnToolResult != nil {
 				a.OnToolResult(tc.ID, result, nil)
 			}
+		}
+
+		if allErrors {
+			consecutiveToolErrors++
+			if consecutiveToolErrors >= 3 {
+				slog.Debug("breaking out of tool loop — model keeps failing to call tools correctly", "consecutiveErrors", consecutiveToolErrors)
+				if assistantContent != "" {
+					return assistantContent, nil
+				}
+				return "", fmt.Errorf("model keeps failing to call tools correctly")
+			}
+		} else {
+			consecutiveToolErrors = 0
 		}
 	}
 
