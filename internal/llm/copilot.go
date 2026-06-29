@@ -368,8 +368,8 @@ func (p *CopilotProvider) buildRequest(req *ChatRequest, stream bool) openai.Cha
 				tools := make([]openai.ToolCall, 0, len(msg.ToolUse))
 				for _, tc := range msg.ToolUse {
 					args := string(tc.Input)
-					// Validate that arguments are valid JSON
-					if args != "" && !json.Valid(tc.Input) {
+					// Validate that arguments are valid JSON; fall back to {} for empty/invalid
+					if args == "" || !json.Valid(tc.Input) {
 						args = "{}"
 					}
 					tools = append(tools, openai.ToolCall{
